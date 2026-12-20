@@ -1,0 +1,139 @@
+name: yunmeng
+description: "一款专注于小说创作的本地写作工具，为小说创作者量身打造的文字编辑器。"
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
+version: 5.3.9900501+675
+environment:
+  sdk: ^3.14.0
+
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:  # 用于本地化
+    sdk: flutter
+
+  # 应用内图标全部来自 Material 图标集，未使用 CupertinoIcons，
+  # 因此不再依赖 cupertino_icons，避免把约 250KB 的字体打进安装包
+  # Material 与 Cupertino 实现已从 Flutter SDK 拆分为独立包（3.47 起），
+  # 全仓统一走这两个包，避免与 SDK 内置实现类型不互通
+  material_ui: ^1.13.0  # Material 组件与主题实现
+  cupertino_ui: ^1.1.8  # Cupertino 组件与本地化实现
+  go_router: ^18.2.0
+  flutter_riverpod: ^3.5.0  # 状态管理方案：Notifier 体系，全仓统一使用
+  flutter_reorderable_grid_view: ^5.10.0  # 用于实现可拖动排序的网格视图
+  path_provider: ^2.1.6  # 用于获取文件系统路径，如临时目录、应用文档目录
+  drift: ^2.36.0  # 本地数据库（SQLite 关系型库）；表结构见 lib/core/data/app_database.dart
+  sqlite3: ^3.9.3  # drift 的底层 SQLite 绑定（3.9.3 修补 3.9 线缺陷）
+  shared_preferences: ^2.5.6  # 用于存储和检索应用的偏好设置
+  uuid: ^4.7.0  # 生成UUID
+  file_picker: ^13.6.2   # 文件选择器（13.6.2 修补 13.6.1 的选取回退问题）
+  path: ^1.9.1  # 路径处理工具
+  archive: ^4.7.1  # 用于 zip 打包（章节归档与导出保存）
+  flex_color_picker: ^4.0.0  # 颜色选择器（4.x 起上游直接依赖 material_ui/cupertino_ui，与全仓一致）
+  webdav_client_plus: ^3.0.1  # 用于 WebDAV 云同步（上游 1.2.2 已停更，改用维护中的 plus 版，源码 vendor 进 third_party）
+  flutter_secure_storage: ^11.2.0  # 用于安全存储云同步密码
+  crypto: ^3.0.8  # 用于计算文件哈希
+  dio: ^5.11.1  # HTTP 客户端，WebDAV 依赖
+  re_editor: ^0.10.0  # 超长文本编辑器，用于替代 TextField 解决长文本卡顿
+  flutter_launcher_icons: ^0.14.4  # 用于生成应用图标
+  package_info_plus: ^10.2.2  # 读取应用包信息（版本号、构建号），供关于页与更新检查使用
+  html: ^0.15.8  # 解析剪贴板中的 HTML，用于大纲富文本粘贴
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+  build_runner: ^2.17.1
+  drift_dev: ^2.36.0
+
+# 本地 fork 的 re_editor（源码位于 third_party/re_editor，附带自定义补丁）
+dependency_overrides:
+  re_editor:
+    path: third_party/re_editor
+  # webdav_client 上游停在 1.2.2（2024-05）不再维护，改用 webdav_client_plus 3.0.1；
+  # 源码 vendor 进仓库自行维护，并补上 close 与 rawRequest 两个桥接方法
+  webdav_client_plus:
+    path: third_party/webdav_client_plus
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
+flutter:
+
+  # The following line ensures that the Material Icons font is
+  # included with your application, so that you can use the icons in
+  # the material Icons class.
+  uses-material-design: true
+
+  assets:
+    # 仅打包应用内实际使用的两套 LOGO（浅色/深色），源图 icon.png 只给图标生成用，不进包
+    - assets/icon/icon1.png
+    - assets/icon/icon2.png
+
+  fonts:
+    - family: MaterialIconsOutlined
+      fonts:
+        - asset: assets/icons/MaterialSymbolsOutlined-Light.ttf
+    - family: MaterialIconsRounded
+      fonts:
+        - asset: assets/icons/MaterialSymbolsRounded-Regular.ttf
+    - family: MaterialIconsRoundedSemiBold
+      fonts:
+        - asset: assets/icons/MaterialSymbolsRounded-SemiBold.ttf
+
+  # To add assets to your application, add an assets section, like this:
+  #assets:
+    #- assets/web/
+
+  # An image asset can refer to one or more resolution-specific "variants", see
+  # https://flutter.dev/to/resolution-aware-images
+
+  # For details regarding adding assets from package dependencies, see
+  # https://flutter.dev/to/asset-from-package
+
+  # To add custom fonts to your application, add a fonts section here,
+  # in this "flutter" section. Each entry in this list should have a
+  # "family" key with the font family name, and a "fonts" key with a
+  # list giving the asset and other descriptors for the font. For
+  # example:
+  # fonts:
+  #   - family: Schyler
+  #     fonts:
+  #       - asset: fonts/Schyler-Regular.ttf
+  #       - asset: fonts/Schyler-Italic.ttf
+  #         style: italic
+  #   - family: Trajan Pro
+  #     fonts:
+  #       - asset: fonts/TrajanPro.ttf
+  #       - asset: fonts/TrajanPro_Bold.ttf
+  #         weight: 700
+  #
+  # For details regarding fonts from package dependencies,
+  # see https://flutter.dev/to/font-from-package

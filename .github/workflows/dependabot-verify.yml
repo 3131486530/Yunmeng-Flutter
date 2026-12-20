@@ -1,0 +1,92 @@
+name: Dependabot verify
+# 依赖升级 PR 专用验证流水线（只读）。
+# Dependabot 触发的 pull_request 按“来自 fork”处理：GITHUB_TOKEN 只读、仓库 Secrets 不可用，
+# 因此这里只做验证（拉依赖 / 生成 drift 代码 / 单测 / 静态检查），
+# 合并动作交给 Dependabot auto-merge（workflow_run 触发，拥有写权限，且不执行 PR 内代码）。
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: dependabot-verify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Fetch dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Checkout pull request
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Cache pub
+        uses: actions/cache@v5
+        with:
+          path: ~/.pub-cache
+          key: pub-${{ runner.os }}-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            pub-${{ runner.os }}-
+
+      - name: Fetch packages
+        run: flutter pub get
+
+      - name: Generate drift code
+        run: |
+          flutter pub run build_runner build --build-filter="lib/core/data/app_database.g.dart"
+          ls -l lib/core/data/app_database.g.dart
+
+      - name: Run unit tests
+        run: flutter test --reporter expanded
+
+      - name: Analyze (errors only)
+        run: |
+          set -o pipefail
+          rc=0
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib test > "$RUNNER_TEMP/analyze.log" 2>&1 || rc=$?
+          echo "----- fatal errors -----"
+          grep -E "error •" "$RUNNER_TEMP/analyze.log" | head -100 || true
+          echo "----- summary -----"
+          tail -3 "$RUNNER_TEMP/analyze.log" || true
+          exit $rc
+
+      - name: Record merge decision
+        if: success()
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DEP_NAMES: ${{ steps.meta.outputs.dependency-names }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+        run: |
+          set -euo pipefail
+          printf '{"pr": %s, "head_sha": "%s", "dependency_names": "%s", "update_type": "%s"}\n' \
+            "$PR_NUMBER" "$HEAD_SHA" "$DEP_NAMES" "$UPDATE_TYPE" > decision.json
+          cat decision.json
+
+      - name: Upload merge decision
+        if: success()
+        uses: actions/upload-artifact@v6
+        with:
+          name: dependabot-decision
+          path: decision.json
+          retention-days: 3

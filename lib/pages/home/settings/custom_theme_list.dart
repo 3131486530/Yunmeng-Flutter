@@ -1,0 +1,456 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:yunmeng/core/providers/riverpod/theme_controller.dart';
+import 'package:yunmeng/core/theme/builtin_themes.dart';
+import 'package:yunmeng/core/theme/custom_theme.dart';
+import 'package:yunmeng/core/theme/theme_palette.dart';
+import 'package:yunmeng/core/utils/color_utils.dart';
+import 'package:yunmeng/core/utils/typography_extension.dart';
+import 'package:yunmeng/pages/home/settings/custom_theme_editor.dart';
+import 'package:yunmeng/shared/widgets/widgets.dart';
+import 'package:uuid/uuid.dart';
+
+/// 主题弹窗中的配色方案区域
+///
+/// 展示默认配色、内置主题预设与已保存的自定义主题，
+/// 支持选中，自定义主题额外支持新建、编辑配色、重命名与删除，
+/// 内置方案（默认配色与内置主题预设）不可编辑、不可删除
+class CustomThemeSection extends ConsumerWidget {
+  const CustomThemeSection({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final themeProvider = themeHandle(ref);
+    final customThemes = themeProvider.customThemes;
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 标题行与新建入口
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 20, 4, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  customThemes.isEmpty
+                      ? '配色方案'
+                      : '配色方案 · 自定义 ${customThemes.length}',
+                  style: context.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () => _createTheme(context, themeProvider),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('新建'),
+              ),
+            ],
+          ),
+        ),
+        // 默认配色项，用于取消激活其它配色方案
+        // 预览点左半示意浅色主色、右半示意深色主色
+        _ThemeEntry(
+          name: '默认配色',
+          previewColors: [ThemePalette.light.primary, ThemePalette.dark.primary],
+          selected: themeProvider.activeCustomThemeId == null,
+          onTap: () => themeProvider.setActiveCustomTheme(null),
+        ),
+        // 内置主题预设，不可编辑、不可删除，可复制为自定义主题后调整
+        for (final theme in BuiltinThemes.all)
+          _ThemeEntry(
+            name: theme.name,
+            previewColors: _previewColors(theme),
+            selected: themeProvider.activeCustomThemeId == theme.id,
+            onTap: () => themeProvider.setActiveCustomTheme(theme.id),
+            trailing: _buildThemeMenu(themeProvider, theme, isCustom: false),
+          ),
+        // 已保存的自定义主题
+        for (final theme in customThemes)
+          _ThemeEntry(
+            name: theme.name,
+            previewColors: _previewColors(theme),
+            selected: themeProvider.activeCustomThemeId == theme.id,
+            onTap: () => themeProvider.setActiveCustomTheme(theme.id),
+            isCustom: true,
+            trailing: _buildThemeMenu(themeProvider, theme, isCustom: true),
+          ),
+        // 空态引导：说明两种创建自定义配色的途径
+        if (customThemes.isEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+            child: Text(
+              '还没有自定义配色。可点上方「新建」，或用内置方案右侧菜单「复制为自定义主题」派生一份可编辑副本。',
+              style: context.bodySmall?.copyWith(
+                fontSize: 11,
+                height: 1.4,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 计算主题浅色/深色两套主色预览
+  ///
+  /// 某套未覆盖主色时回退到对应亮度基底的内置主色
+  List<Color> _previewColors(CustomTheme theme) {
+    Color resolve(KeyColors colors, ThemePalette palette) {
+      final hex = colors.primary;
+      return hex != null ? ColorUtils.parseHex(hex) : palette.primary;
+    }
+
+    return [
+      resolve(theme.light, ThemePalette.light),
+      resolve(theme.dark, ThemePalette.dark),
+    ];
+  }
+
+  /// 构建主题条目的操作菜单按钮
+  ///
+  /// [isCustom] 为 false 时表示内置预设，仅提供「复制为自定义主题」
+  Widget _buildThemeMenu(
+    ThemeHandle themeProvider,
+    CustomTheme theme, {
+    required bool isCustom,
+  }) {
+    // 借助 Builder 取得按钮自身的上下文，用于定位弹出菜单
+    return Builder(
+      builder: (buttonContext) => IconButton(
+        icon: const Icon(Icons.more_horiz, size: 18),
+        tooltip: '更多操作',
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+        onPressed: () => _showThemeMenu(
+          buttonContext,
+          themeProvider,
+          theme,
+          isCustom: isCustom,
+        ),
+      ),
+    );
+  }
+
+  /// 显示主题条目的操作菜单
+  void _showThemeMenu(
+    BuildContext buttonContext,
+    ThemeHandle themeProvider,
+    CustomTheme theme, {
+    required bool isCustom,
+  }) {
+    final renderBox = buttonContext.findRenderObject() as RenderBox;
+    final offset = renderBox.localToGlobal(Offset.zero);
+    final size = renderBox.size;
+
+    showMenu<String>(
+      context: buttonContext,
+      position: RelativeRect.fromLTRB(
+        offset.dx + size.width - 120,
+        offset.dy + size.height + 4,
+        offset.dx + size.width,
+        offset.dy + size.height,
+      ),
+      constraints: const BoxConstraints(minWidth: 120, maxWidth: 200),
+      popUpAnimationStyle: AnimationStyle.noAnimation,
+      menuPadding: const EdgeInsets.symmetric(vertical: 6),
+      items: [
+        PopupMenuItem<String>(
+          value: 'duplicate',
+          height: 32,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(isCustom ? '复制' : '复制为自定义主题'),
+        ),
+        if (isCustom) ...const [
+          PopupMenuItem<String>(
+            value: 'edit',
+            height: 32,
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: Text('编辑配色'),
+          ),
+          PopupMenuItem<String>(
+            value: 'rename',
+            height: 32,
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: Text('重命名'),
+          ),
+          PopupMenuItem<String>(
+            value: 'delete',
+            height: 32,
+            padding: EdgeInsets.symmetric(horizontal: 16),
+            child: Text('删除'),
+          ),
+        ],
+      ],
+    ).then((value) {
+      if (!buttonContext.mounted) return;
+      switch (value) {
+        case 'duplicate':
+          _duplicateTheme(buttonContext, themeProvider, theme);
+          break;
+        case 'edit':
+          _editTheme(buttonContext, themeProvider, theme);
+          break;
+        case 'rename':
+          _renameTheme(buttonContext, themeProvider, theme);
+          break;
+        case 'delete':
+          _deleteTheme(buttonContext, themeProvider, theme);
+          break;
+      }
+    });
+  }
+
+  /// 新建主题：创建后立即激活并进入配色编辑
+  Future<void> _createTheme(
+    BuildContext context,
+    ThemeHandle themeProvider,
+  ) async {
+    final theme = CustomTheme(
+      id: const Uuid().v4(),
+      name: '自定义主题 ${themeProvider.customThemes.length + 1}',
+    );
+    await themeProvider.addCustomTheme(theme);
+    await themeProvider.setActiveCustomTheme(theme.id);
+    if (!context.mounted) return;
+    await _editTheme(context, themeProvider, theme);
+  }
+
+  /// 复制主题：以该主题的明暗两套关键色派生一个新的自定义主题并立即激活
+  ///
+  /// 内置预设与自定义主题都支持复制，复制出的主题可独立编辑、重命名与删除
+  Future<void> _duplicateTheme(
+    BuildContext context,
+    ThemeHandle themeProvider,
+    CustomTheme theme,
+  ) async {
+    final copy = CustomTheme(
+      id: const Uuid().v4(),
+      name: _uniqueCopyName(theme.name, themeProvider.customThemes),
+      light: theme.light,
+      dark: theme.dark,
+    );
+    await themeProvider.addCustomTheme(copy);
+    await themeProvider.setActiveCustomTheme(copy.id);
+    if (!context.mounted) return;
+    // 复制后给出明确反馈，说明副本已生成并生效
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text('已复制为「${copy.name}」并切换生效'),
+        duration: const Duration(seconds: 2),
+      ),
+    );
+  }
+
+  /// 生成不与现有自定义主题重名的副本名称
+  String _uniqueCopyName(String baseName, List<CustomTheme> existing) {
+    final names = existing.map((theme) => theme.name).toSet();
+    String candidate = '$baseName 副本';
+    int index = 2;
+    while (names.contains(candidate)) {
+      candidate = '$baseName 副本 $index';
+      index++;
+    }
+    return candidate;
+  }
+
+  /// 编辑主题的关键色
+  Future<void> _editTheme(
+    BuildContext context,
+    ThemeHandle themeProvider,
+    CustomTheme theme,
+  ) {
+    return showCustomThemeEditor(
+      context: context,
+      theme: theme,
+      onChanged: (updated) => themeProvider.updateCustomTheme(updated),
+    );
+  }
+
+  /// 重命名主题
+  Future<void> _renameTheme(
+    BuildContext context,
+    ThemeHandle themeProvider,
+    CustomTheme theme,
+  ) {
+    return showInputDialog(
+      context: context,
+      title: '重命名主题',
+      hintText: '请输入主题名称',
+      initialValue: theme.name,
+      onConfirm: (value) async {
+        final name = value.trim();
+        if (name.isEmpty) return '名称不能为空';
+        await themeProvider.updateCustomTheme(theme.copyWith(name: name));
+        return null;
+      },
+    );
+  }
+
+  /// 删除主题，删除当前激活主题时自动回落内置配色
+  Future<void> _deleteTheme(
+    BuildContext context,
+    ThemeHandle themeProvider,
+    CustomTheme theme,
+  ) async {
+    final confirmed = await showConfirmDialog(
+      context: context,
+      title: '删除主题',
+      description: '确定要删除「${theme.name}」吗？此操作不可撤销。',
+      type: ConfirmType.delete,
+      confirmText: '删除',
+    );
+    if (!confirmed) return;
+    await themeProvider.removeCustomTheme(theme.id);
+  }
+}
+
+/// 自定义主题区域中的单个条目
+///
+/// 左侧展示主色预览，选中时显示主色描边与勾选标记
+class _ThemeEntry extends StatelessWidget {
+  /// 主题名称
+  final String name;
+
+  /// 主色预览色，第 1 项为浅色主色、第 2 项为深色主色
+  final List<Color> previewColors;
+
+  /// 是否为当前激活项
+  final bool selected;
+
+  /// 点击回调
+  final VoidCallback onTap;
+
+  /// 右侧附加控件（操作菜单）
+  final Widget? trailing;
+
+  /// 是否为用户自定义主题（条目上显示「自定义」标记）
+  final bool isCustom;
+
+  const _ThemeEntry({
+    required this.name,
+    required this.previewColors,
+    required this.selected,
+    required this.onTap,
+    this.trailing,
+    this.isCustom = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        hoverColor: colorScheme.onSurface.withValues(alpha: 0.06),
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 2),
+          padding: EdgeInsets.fromLTRB(12, 8, trailing != null ? 4 : 12, 8),
+          decoration: BoxDecoration(
+            color: selected
+                ? colorScheme.primary.withValues(alpha: 0.08)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected
+                  ? colorScheme.primary
+                  : colorScheme.outlineVariant.withValues(alpha: 0.5),
+              width: selected ? 1.5 : 1,
+            ),
+          ),
+          // 固定行高，保证默认配色与自定义主题条目高度一致
+          child: SizedBox(
+            height: 32,
+            child: Row(
+              children: [
+                // 主色预览圆点：左半示意浅色主色、右半示意深色主色
+                Container(
+                  width: 20,
+                  height: 20,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: ClipOval(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: ColoredBox(
+                            color: previewColors.isNotEmpty
+                                ? previewColors.first
+                                : colorScheme.primary,
+                          ),
+                        ),
+                        Expanded(
+                          child: ColoredBox(
+                            color: previewColors.length > 1
+                                ? previewColors.last
+                                : colorScheme.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                // 主题名称
+                Expanded(
+                  child: Text(
+                    name,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.bodyMedium?.copyWith(
+                      fontSize: 14,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      color: selected
+                          ? colorScheme.primary
+                          : colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                // 自定义主题标记，用于与内置预设区分
+                if (isCustom) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: colorScheme.primary.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      '自定义',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w500,
+                        color: colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ],
+                // 激活标记
+                if (selected)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Icon(
+                      Icons.check_circle,
+                      size: 18,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ?trailing,
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

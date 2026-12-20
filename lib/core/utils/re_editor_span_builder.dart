@@ -1,0 +1,767 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:yunmeng/core/services/settings_service.dart';
+import 'package:yunmeng/core/services/workspace/custom_highlight_service.dart';
+import 'package:yunmeng/core/services/workspace/outline_keyword_service.dart';
+import 'package:yunmeng/core/providers/riverpod/sensitive_word_controller.dart';
+import 'package:yunmeng/core/models/custom_highlight.dart';
+import 'package:yunmeng/core/models/outline_keyword.dart';
+import 'package:yunmeng/core/utils/color_utils.dart';
+import 'package:yunmeng/core/utils/highlight_range_worker.dart';
+import 'package:yunmeng/core/utils/highlight_range_resolver.dart';
+import 'package:yunmeng/core/utils/sentence_lead_style.dart';
+import 'package:re_editor/re_editor.dart';
+
+/// re_editor 行样式构建器
+///
+/// 作为编辑器的 [CodeLineSpanBuilder] 注入，在每一行渲染前生成 TextSpan：
+/// - 注入排版设置：CodeEditorStyle 提供字体、字号、行高、字间距与文字颜色，
+///   加粗、斜体、下划线需要在此叠加到基础样式上
+/// - 注入高亮：对话高亮、自定义关键词高亮、大纲关键词高亮、敏感词标红、
+///   查找匹配高亮统一解析为带优先级的范围后着色
+///
+/// 范围解析在全文层面完成并缓存（含每行起始偏移），逐行渲染时按行切片，
+/// 避免对全文重复解析。文本、高亮配置或查找匹配变化后需调用 [update] 刷新缓存。
+class ReEditorSpanBuilder {
+  ReEditorSpanBuilder({
+    this.customHighlightService,
+    this.outlineKeywordService,
+    this.sensitiveWord,
+    this.isOutline = false,
+  });
+
+  /// 是否为大纲编辑器（设定标签页）
+  ///
+  /// 大纲正文与小说正文使用各自独立的「句子首字加粗放大」开关。
+  final bool isOutline;
+
+  /// 当前生效的句子首字加粗放大开关（按编辑器类型取对应设置）
+  bool get _sentenceLeadEnabled => isOutline
+      ? SettingsService.instance.outlineSentenceLeadEnabled
+      : SettingsService.instance.sentenceLeadEmphasisEnabled;
+
+  /// 自定义关键词高亮服务（为 null 时不参与着色）
+  final CustomHighlightService? customHighlightService;
+
+  /// 大纲关键词服务（为 null 时不参与着色）
+  final OutlineKeywordService? outlineKeywordService;
+
+  /// 敏感词词库与标红配置快照
+  ///
+  /// 词库变化由外层监听 provider 后回写到该字段，再触发 update 重算缓存。
+  SensitiveWordState? sensitiveWord;
+
+  /// 关键词修饰键是否按住（外接键盘的 Ctrl，触摸输入时为 false）
+  ///
+  /// 仅按下时解析大纲关键词范围并叠加高亮与悬停注解。
+  bool ctrlPressed = false;
+
+  /// 专注模式下保持正常显示的逻辑行索引
+  ///
+  /// 空集合表示专注模式未开启或尚未计算，此时所有行都按原样式渲染；
+  /// 行索引与 re_editor 的 [CodeLine] 索引一致（自动换行不产生新索引）。
+  Set<int> focusHighlightLines = const <int>{};
+
+  /// 专注模式淡化后保留的不透明度（越小越淡）
+  ///
+  /// 公开供章节标题等非正文文本复用，保证同一专注模式下整屏淡化程度一致。
+  static const double focusDimOpacity = 0.22;
+
+  /// 大纲关键词悬停进入回调（参数为关键词文本与命中的全局矩形）
+  void Function(String keyword, List<Rect> rects)? onKeywordHover;
+
+  /// 大纲关键词悬停离开回调
+  void Function(String keyword)? onKeywordHoverExit;
+
+  /// 缓存：上一次参与解析的文本
+  String _text = '';
+
+  /// 缓存：上一次参与解析的配置指纹
+  String _configSignature = '';
+
+  /// 行首空白（含首行缩进的全角空格）匹配式
+  static final RegExp _leadingWhitespace = RegExp(r'^[\u3000\s]+');
+
+  /// 缓存：按优先级合并后的全文高亮范围（按起始偏移升序）
+  List<HighlightRange> _ranges = const [];
+
+  /// 缓存：大纲关键词命中区间（未与其他关键词重叠，供悬停注解识别关键词）
+  List<({int start, int end, String keyword})> _outlineSegments = const [];
+
+  /// 缓存：每一行在全文中的起始偏移量
+  List<int> _lineStarts = const [];
+
+  /// 缓存：每一行在全文中的起始偏移量（句首开关开启时单独维护）
+  ///
+  /// 高亮范围为空时 [_lineStarts] 会被清空，句首渲染仍需按行取全文偏移，
+  /// 因此这里独立缓存一份，避免两套逻辑互相牵制。
+  List<int> _sentenceLineStarts = const [];
+
+  /// 缓存：全文所有句子首字的起始偏移（句首开关关闭时为空集）
+  Set<int> _sentenceLeadStarts = const <int>{};
+
+  /// 高亮范围异步刷新回调
+  ///
+  /// 后台解析完成后范围才落地，逐行 TextSpan 需要重建，由编辑器在此挂重绘。
+  VoidCallback? onRangesUpdated;
+
+  /// 转后台 isolate 的正文长度阈值
+  ///
+  /// 短文同步算完当帧即可着色，不必多等一趟跨 isolate 通信；
+  /// 正文越长单次解析越贵，超过阈值才移出主线程。
+  static const int _asyncParseThreshold = 2000;
+
+  /// 后台解析的节流间隔
+  ///
+  /// 连续输入时只保留最后一次请求，避免每敲一个字都排一次跨 isolate 计算。
+  static const Duration _asyncParseThrottle = Duration(milliseconds: 16);
+
+  Timer? _asyncParseTimer;
+
+  /// 最近一次解析请求号：后台结果回来时据此丢弃过期结果
+  int _asyncParseRequestId = 0;
+  /// 行级切片缓存：行索引 -> 该行涉及的高亮范围，未变化的行不再重复二分查找
+  final Map<int, _LineRangesEntry> _lineRangesCache = <int, _LineRangesEntry>{};
+  /// 范围版本：增量平移或结果落地时递增，让行级缓存自动失效
+  int _rangesVersion = 0;
+  /// 后台解析是否在飞，用于合并连续输入产生的多余请求
+  bool _asyncParseInFlight = false;
+  /// 在飞期间收到的最新请求，解析返回后立即补发，保证停手后一次着色到位
+  HighlightComputeRequest? _pendingRequest;
+  int _pendingRequestId = 0;
+  /// 最近一批结果中失效的行区间（含端点），无变化时 first > last
+  int _firstDirtyLine = 0;
+  int _lastDirtyLine = -1;
+
+  /// 最近一批结果中失效的行区间（含端点），无变化时 first > last
+  int get firstDirtyLine => _firstDirtyLine;
+
+  int get lastDirtyLine => _lastDirtyLine;
+
+
+  /// 根据当前文本与高亮配置刷新缓存
+  ///
+  /// 文本与配置均未变化时直接复用缓存，避免逐帧重复解析。短文在主 isolate
+  /// 当帧算完即可着色；正文超过阈值后转到后台 isolate，算完再回调重绘。
+  void update({required BuildContext context, required String text}) {
+    final String signature = _configSignatureOf();
+    if (text == _text && signature == _configSignature) return;
+    final String previousText = _text;
+    _text = text;
+    _configSignature = signature;
+    // 文本变化后先按编辑增量平移旧范围：编辑点之前原样保留、之后整体偏移、
+    // 跨越编辑点的范围按增量收缩，避免插入或删除后颜色整体错位跳变
+    _shiftRangesForEdit(previousText, text);
+    _refreshSentenceLeads(text);
+
+    final HighlightComputeRequest request = _buildRequest(context, text);
+    if (text.length <= _asyncParseThreshold) {
+      // 短文同步解析，顺带作废可能在途的后台结果
+      _asyncParseTimer?.cancel();
+      _asyncParseRequestId++;
+      _applyResult(computeHighlightRanges(request));
+      return;
+    }
+    _scheduleAsyncParse(context, text);
+  }
+
+
+  /// 构建单行的 TextSpan，供 re_editor 逐行调用
+  TextSpan call({
+    required BuildContext context,
+    required int index,
+    required CodeLine codeLine,
+    required TextStyle style,
+    required TextSpan textSpan,
+  }) {
+    final SettingsService settings = SettingsService.instance;
+    // 专注模式：光标所在段落以外的文字淡出，
+    // 只改颜色不透明度、不改字号字宽与行高，避免版面跳动与光标错位
+    final bool focusDimmed =
+        settings.focusModeEnabled &&
+        focusHighlightLines.isNotEmpty &&
+        !focusHighlightLines.contains(index);
+    // 叠加编辑器的排版设置（CodeEditorStyle 未覆盖的部分）
+    TextStyle baseStyle = style.copyWith(
+      fontFamily: settings.fontFamily,
+      fontSize: settings.fontSize,
+      height: settings.lineHeight,
+      fontWeight: settings.isBold ? FontWeight.bold : FontWeight.normal,
+      fontStyle: settings.isItalic ? FontStyle.italic : FontStyle.normal,
+      decoration: settings.isUnderline ? TextDecoration.underline : TextDecoration.none,
+    );
+    if (focusDimmed) {
+      baseStyle = _dimStyle(baseStyle);
+    }
+
+    final String lineText = codeLine.text;
+    // 行首缩进等空白不属于正文内容，下划线不绘制在其下方
+    final int indentLength = settings.isUnderline ? _leadingWhitespaceLength(lineText) : 0;
+    final List<HighlightRange> lineRanges = _rangesForLine(index, lineText.length);
+    // 本行各句首字符的区间（相对行首偏移）；开关关闭时为空，退化为原有切片
+    final List<({int start, int end})> leads = _sentenceLeadsForLine(index, lineText);
+    if (lineRanges.isEmpty && indentLength == 0 && leads.isEmpty) {
+      return TextSpan(text: lineText, style: baseStyle);
+    }
+    final TextStyle plainStyle =
+        indentLength > 0 ? baseStyle.copyWith(decoration: TextDecoration.none) : baseStyle;
+
+    final List<InlineSpan> spans = [];
+    int cursor = 0;
+    // 先按无下划线样式补出行首缩进空白
+    if (indentLength > 0) {
+      spans.add(TextSpan(text: lineText.substring(0, indentLength), style: plainStyle));
+      cursor = indentLength;
+    }
+
+    // 将全文范围换算为行内范围后按边界切片着色
+    // 范围非空时偏移表必然存在；这里仍做越界兜底，避免异常文本导致渲染崩溃
+    final int lineStart = index < _lineStarts.length ? _lineStarts[index] : 0;
+    for (final HighlightRange range in lineRanges) {
+      final int start = (range.start - lineStart).clamp(cursor, lineText.length);
+      final int end = (range.end - lineStart).clamp(start, lineText.length);
+      if (start > cursor) {
+        _appendSpans(
+          spans: spans,
+          lineText: lineText,
+          from: cursor,
+          to: start,
+          style: baseStyle,
+          leads: leads,
+        );
+      }
+      if (end > start) {
+        // 淡化时高亮色同样降低不透明度，否则被淡化的段落仍会被高亮抢走视线
+        final Color rangeColor = focusDimmed ? _dimColor(range.color) : range.color;
+        // 查找匹配以文字底色标识，其余高亮覆盖文字颜色并可按范围叠加字重
+        TextStyle highlightStyle = range.background
+            ? baseStyle.copyWith(backgroundColor: rangeColor)
+            : baseStyle.copyWith(color: rangeColor, fontWeight: _resolveFontWeight(baseStyle, range.fontWeight));
+        // 范围自带装饰线时叠加到文字上（敏感词以删除线标识）
+        if (range.decoration != null) {
+          highlightStyle = highlightStyle.copyWith(
+            decoration: range.decoration,
+            decorationColor: range.decorationColor,
+          );
+        }
+        final String? keyword = _outlineKeywordFor(range.start, range.end);
+        _appendSpans(
+          spans: spans,
+          lineText: lineText,
+          from: start,
+          to: end,
+          style: highlightStyle,
+          leads: leads,
+          annotationKeyword: keyword != null && onKeywordHover != null ? keyword : null,
+        );
+      }
+      cursor = end;
+    }
+    if (cursor < lineText.length) {
+      _appendSpans(
+        spans: spans,
+        lineText: lineText,
+        from: cursor,
+        to: lineText.length,
+        style: baseStyle,
+        leads: leads,
+      );
+    }
+    return TextSpan(children: spans, style: baseStyle);
+  }
+
+  /// 按句首区间切分后追加到 [spans]
+  ///
+  /// [style] 为该段常规样式；命中句首的字符改用「加粗 + 1.15 倍字号」样式，
+  /// 并在 [annotationKeyword] 非空时同样包成关键词悬停注解，避免拆段后
+  /// 丢失指针交互。
+  void _appendSpans({
+    required List<InlineSpan> spans,
+    required String lineText,
+    required int from,
+    required int to,
+    required TextStyle style,
+    required List<({int start, int end})> leads,
+    String? annotationKeyword,
+  }) {
+    if (from >= to) return;
+    int cursor = from;
+    for (final ({int start, int end}) lead in leads) {
+      if (lead.start < cursor) continue;
+      if (lead.start >= to) break;
+      if (lead.start > cursor) {
+        spans.add(_decoratedSpan(lineText.substring(cursor, lead.start), style, annotationKeyword));
+      }
+      final int end = lead.end < to ? lead.end : to;
+      spans.add(_decoratedSpan(
+        lineText.substring(lead.start, end),
+        SentenceLeadStyle.emphasize(style),
+        annotationKeyword,
+      ));
+      cursor = end;
+    }
+    if (cursor < to) {
+      spans.add(_decoratedSpan(lineText.substring(cursor, to), style, annotationKeyword));
+    }
+  }
+
+  /// 生成文本片段：关键词命中段需要保留悬停注解，其余为普通 TextSpan
+  InlineSpan _decoratedSpan(String text, TextStyle style, String? annotationKeyword) {
+    if (text.isEmpty) return const TextSpan(text: '');
+    if (annotationKeyword == null || onKeywordHover == null) {
+      return TextSpan(text: text, style: style);
+    }
+    return MouseTrackerAnnotationTextSpan(
+      text: text,
+      style: style,
+      mouseCursor: SystemMouseCursors.click,
+      onEnterWithRect: (event, id, rects) => onKeywordHover?.call(annotationKeyword, rects),
+      onExitWithRect: (event, id, rects) => onKeywordHoverExit?.call(annotationKeyword),
+    );
+  }
+
+  /// 取本行句首字符区间（相对行首偏移）
+  ///
+  /// 句首集合按全文偏移保存，这里换算到行内；开关关闭或文本为空时返回空列表。
+  List<({int start, int end})> _sentenceLeadsForLine(int index, String lineText) {
+    if (_sentenceLeadStarts.isEmpty || lineText.isEmpty) return const [];
+    if (index < 0 || index >= _sentenceLineStarts.length) return const [];
+    final int lineStart = _sentenceLineStarts[index];
+    final List<({int start, int end})> result = <({int start, int end})>[];
+    final int length = lineText.length;
+    int i = 0;
+    while (i < length) {
+      final int end = SentenceLeadStyle.charEnd(lineText, i);
+      if (_sentenceLeadStarts.contains(lineStart + i)) {
+        result.add((start: i, end: end));
+      }
+      i = end;
+    }
+    return result;
+  }
+
+  /// 刷新句子首字缓存（开关关闭时清空，正文退化为不区分句首）
+  void _refreshSentenceLeads(String text) {
+    if (!_sentenceLeadEnabled) {
+      _sentenceLineStarts = const [];
+      _sentenceLeadStarts = const <int>{};
+      return;
+    }
+    final ({List<int> lineStarts, Set<int> leadStarts}) scan =
+        SentenceLeadStyle.scanDocument(text);
+    _sentenceLineStarts = scan.lineStarts;
+    _sentenceLeadStarts = scan.leadStarts;
+  }
+
+  /// 计算行首连续空白字符的数量（首行缩进等）
+  int _leadingWhitespaceLength(String text) => _leadingWhitespace.matchAsPrefix(text)?.end ?? 0;
+
+  /// 专注模式：把文字颜色压到淡出透明度
+  ///
+  /// 主题未指定文字颜色（color 为 null）时保持原样式，交由编辑器默认色渲染。
+  TextStyle _dimStyle(TextStyle style) {
+    final Color? color = style.color;
+    if (color == null) return style;
+    return style.copyWith(color: _dimColor(color));
+  }
+
+  /// 专注模式：按固定系数降低颜色不透明度
+  Color _dimColor(Color color) => color.withValues(alpha: color.a * focusDimOpacity);
+
+  /// 解析高亮范围的字重
+  ///
+  /// 范围自带字重时取基础字重与范围字重中更粗的一个，
+  /// 避免把用户设置的加粗文本反而改细。
+  FontWeight? _resolveFontWeight(TextStyle baseStyle, FontWeight? rangeWeight) {
+    if (rangeWeight == null) return null;
+    final FontWeight baseWeight = baseStyle.fontWeight ?? FontWeight.normal;
+    return baseWeight.value > rangeWeight.value ? baseWeight : rangeWeight;
+  }
+
+  /// 查找覆盖指定全文区间的大纲关键词
+  ///
+  /// 命中区间互不重叠，合并后的着色段必然完整落在某一个关键词区间内。
+  String? _outlineKeywordFor(int start, int end) {
+    for (final segment in _outlineSegments) {
+      if (segment.start <= start && segment.end >= end) return segment.keyword;
+    }
+    return null;
+  }
+
+  /// 查找覆盖指定全文偏移的大纲关键词
+  ///
+  /// 供移动端点按关键词时定位命中词，需在关键词高亮开启后调用。
+  String? outlineKeywordAt(int offset) {
+    for (final segment in _outlineSegments) {
+      if (segment.start <= offset && offset < segment.end) return segment.keyword;
+    }
+    return null;
+  }
+
+  /// 依据当前文本与配置构造一次解析请求
+  ///
+  /// 主题错误色与各类开关必须在此取好：后台 isolate 里既没有 BuildContext，
+  /// 也读不到 SettingsService。
+  HighlightComputeRequest _buildRequest(BuildContext context, String text) {
+    final SettingsService settings = SettingsService.instance;
+    final CustomHighlightService? customService = customHighlightService;
+    final bool customEnabled = customService != null && customService.enabled;
+    final List<HighlightComputeItem> customItems = <HighlightComputeItem>[];
+    if (customEnabled) {
+      for (final CustomHighlightItem item in customService.items) {
+        customItems.add(HighlightComputeItem(
+          keyword: item.keyword,
+          color: ColorUtils.parseHex(item.colorHex),
+          isRegex: item.isRegex,
+        ));
+      }
+    }
+
+    final List<String> outlineKeywords = <String>[];
+    final List<Color> outlineColors = <Color>[];
+    final OutlineKeywordService? keywordService = outlineKeywordService;
+    final bool outlineActive = ctrlPressed && keywordService != null;
+    if (outlineActive) {
+      for (final String keyword in keywordService.keywords) {
+        final OutlineKeywordEntry? entry = keywordService.entryForKeyword(keyword);
+        if (entry == null) continue;
+        for (final OutlineKeyword binding in entry.keywords) {
+          if (binding.keyword == keyword) {
+            outlineKeywords.add(keyword);
+            outlineColors.add(binding.color);
+            break;
+          }
+        }
+      }
+    }
+
+    final SensitiveWordState? sensitiveState = sensitiveWord;
+    final bool sensitiveEnabled = sensitiveState != null && sensitiveState.highlightEnabled;
+    final List<String> sensitiveWords = <String>[];
+    // 未自定义颜色时使用统一的标红默认值 #CF1818，不再跟随主题错误色
+    Color sensitiveColor = const Color(0xFFCF1818);
+    // 仅在标红开启时读取词库，关闭状态下不参与高亮计算
+    final SensitiveWordState? activeSensitiveState = sensitiveEnabled ? sensitiveState : null;
+    if (activeSensitiveState != null) {
+      for (final String word in activeSensitiveState.words) {
+        if (word.isNotEmpty) sensitiveWords.add(word.toLowerCase());
+      }
+      // 颜色优先取用户自定义值，未设置时用默认标红
+      final String customHex = activeSensitiveState.colorHex;
+      if (customHex.isNotEmpty) sensitiveColor = ColorUtils.parseHex(customHex);
+    }
+
+    return HighlightComputeRequest(
+      signature: _configSignature,
+      text: text,
+      dialogueEnabled: settings.dialogueHighlightEnabled,
+      dialogueColor: ColorUtils.getDialogueHighlightColorForTheme(context),
+      highlightBold: settings.highlightBoldEnabled,
+      ctrlPressed: ctrlPressed,
+      outlineKeywords: outlineKeywords,
+      outlineColors: outlineColors,
+      customEnabled: customEnabled,
+      customItems: customItems,
+      sensitiveEnabled: sensitiveEnabled,
+      sensitiveColor: sensitiveColor,
+      sensitiveWords: sensitiveWords,
+    );
+  }
+
+  /// 接收解析结果，刷新逐行切片所需的缓存；返回本次是否有可见变化
+  bool _applyResult(HighlightComputeResult result) {
+    final List<HighlightRange> previousRanges = _ranges;
+    final List<int> previousLineStarts = _lineStarts;
+    final bool rangesChanged = !_sameRanges(previousRanges, result.ranges);
+    final bool linesChanged = !_sameInts(previousLineStarts, result.lineStarts);
+    _ranges = result.ranges;
+    _lineStarts = result.lineStarts;
+    _rangesVersion++;
+    _lineRangesCache.clear();
+    _firstDirtyLine = 0;
+    _lastDirtyLine = -1;
+    if (rangesChanged) _markDirtyLines(previousRanges, result.ranges);
+    final int segmentCount = result.outlineStarts.length;
+    if (segmentCount == 0) {
+      _outlineSegments = const [];
+    } else {
+      _outlineSegments = List<({int start, int end, String keyword})>.generate(
+        segmentCount,
+        (int i) => (
+          start: result.outlineStarts[i],
+          end: result.outlineEnds[i],
+          keyword: result.outlineKeywords[i],
+        ),
+        growable: false,
+      );
+    }
+    return rangesChanged || linesChanged;
+  }
+
+  /// 长正文转后台解析：帧对齐提交，在飞时只保留最新一次请求
+  void _scheduleAsyncParse(BuildContext context, String text) {
+    final int requestId = ++_asyncParseRequestId;
+    // 颜色、开关与词表都在主 isolate 取好，定时器回调里不再触碰 context
+    final HighlightComputeRequest request = _buildRequest(context, text);
+    // 旧范围已按编辑增量平移，这里只做长度兜底，避免着色串到行尾之外
+    _ranges = _clipRanges(_ranges, text.length);
+    if (_ranges.isEmpty) _lineStarts = const <int>[];
+    _pendingRequest = request;
+    _pendingRequestId = requestId;
+    _asyncParseTimer?.cancel();
+    // 不再固定等 90ms：压到一帧后提交，停手即起算；连续输入由在飞合并吸收
+    _asyncParseTimer = Timer(_asyncParseThrottle, _flushPendingParse);
+  }
+
+  /// 提交挂起的解析请求；已有请求在飞时不动，等它返回后自动补发最新一次
+  void _flushPendingParse() {
+    if (_asyncParseInFlight) return;
+    final HighlightComputeRequest? request = _pendingRequest;
+    if (request == null) return;
+    _pendingRequest = null;
+    _runAsyncParse(request, _pendingRequestId);
+  }
+
+  /// 执行一次后台解析，过期结果直接丢弃；返回后若有挂起请求立即补发
+  Future<void> _runAsyncParse(HighlightComputeRequest request, int requestId) async {
+    _asyncParseInFlight = true;
+    final HighlightComputeResult result;
+    try {
+      result = await HighlightRangeExecutor.instance.compute(request);
+    } finally {
+      _asyncParseInFlight = false;
+    }
+    // 等待期间又有新输入，本次结果已过期，交给最后一次请求着色
+    if (requestId == _asyncParseRequestId) {
+      // 结果没有任何可见变化时跳过重绘，避免整屏无谓刷新
+      if (_applyResult(result)) {
+        onRangesUpdated?.call();
+      }
+    }
+    // 在飞期间攒下的最新请求立即补发，保证停手后一次着色到位
+    if (_pendingRequest != null) _flushPendingParse();
+  }
+
+  /// 把范围裁剪到指定文本长度内（范围按起始偏移升序，越界只会出现在尾部）
+  static List<HighlightRange> _clipRanges(List<HighlightRange> ranges, int length) {
+    if (ranges.isEmpty) return ranges;
+    int keep = ranges.length;
+    while (keep > 0 && ranges[keep - 1].end > length) {
+      keep--;
+    }
+    if (keep == ranges.length) return ranges;
+    if (keep == 0) return const [];
+    return ranges.sublist(0, keep);
+  }
+
+  /// 按一次编辑的增量平移旧高亮范围：编辑点之前原样保留、之后整体偏移、
+  /// 跨越编辑点的范围按增量收缩。旧逻辑只裁尾部，中间插入或删除会让颜色整体错位。
+  void _shiftRangesForEdit(String previous, String current) {
+    final int previousLength = previous.length;
+    final int currentLength = current.length;
+    // 行首偏移表必须跟着文本重建，否则逐行切片会错行
+    _lineStarts = HighlightRangeResolver.lineStarts(current);
+    _rangesVersion++;
+    _lineRangesCache.clear();
+    if (_ranges.isEmpty) return;
+    final int shortest = previousLength < currentLength ? previousLength : currentLength;
+    int prefix = 0;
+    while (prefix < shortest &&
+        previous.codeUnitAt(prefix) == current.codeUnitAt(prefix)) {
+      prefix++;
+    }
+    if (prefix == shortest && previousLength == currentLength) return;
+    int suffix = 0;
+    while (suffix < shortest - prefix &&
+        previous.codeUnitAt(previousLength - 1 - suffix) ==
+            current.codeUnitAt(currentLength - 1 - suffix)) {
+      suffix++;
+    }
+    final int oldChangeEnd = previousLength - suffix;
+    final int delta = currentLength - previousLength;
+    final List<HighlightRange> shifted = <HighlightRange>[];
+    for (int i = 0; i < _ranges.length; i++) {
+      final HighlightRange range = _ranges[i];
+      int start = range.start;
+      int end = range.end;
+      if (end <= prefix) {
+        shifted.add(range);
+        continue;
+      }
+      if (start >= oldChangeEnd) {
+        start += delta;
+        end += delta;
+      } else {
+        if (start > prefix) start = prefix;
+        end += delta;
+        if (end < prefix) end = prefix;
+      }
+      if (start < 0) start = 0;
+      if (end > currentLength) end = currentLength;
+      if (end <= start) continue;
+      if (start == range.start && end == range.end) {
+        shifted.add(range);
+      } else {
+        shifted.add(HighlightRange(
+          start,
+          end,
+          range.color,
+          range.priority,
+          background: range.background,
+          fontWeight: range.fontWeight,
+          decoration: range.decoration,
+          decorationColor: range.decorationColor,
+        ));
+      }
+    }
+    _ranges = shifted;
+  }
+
+  /// 记录新旧结果的差异映射到行号，供上层只刷新受影响的行
+  void _markDirtyLines(
+    List<HighlightRange> previous,
+    List<HighlightRange> current,
+  ) {
+    final int previousLength = previous.length;
+    final int currentLength = current.length;
+    final int shortest = previousLength < currentLength ? previousLength : currentLength;
+    int firstDiff = 0;
+    while (firstDiff < shortest && _sameRange(previous[firstDiff], current[firstDiff])) {
+      firstDiff++;
+    }
+    if (firstDiff >= shortest && previousLength == currentLength) return;
+    int lastDiff = shortest - 1;
+    while (lastDiff >= firstDiff && _sameRange(previous[lastDiff], current[lastDiff])) {
+      lastDiff--;
+    }
+    final int fromOffset = firstDiff < currentLength ? current[firstDiff].start : _text.length;
+    final int toOffset = (lastDiff >= 0 && lastDiff < currentLength)
+        ? current[lastDiff].end
+        : _text.length;
+    _firstDirtyLine = _lineIndexOf(fromOffset);
+    _lastDirtyLine = _lineIndexOf(toOffset);
+  }
+
+  /// 把全文偏移换算成行号（行首偏移表二分）
+  int _lineIndexOf(int offset) {
+    final List<int> starts = _lineStarts;
+    if (starts.isEmpty) return 0;
+    int low = 0;
+    int high = starts.length - 1;
+    while (low < high) {
+      final int mid = (low + high + 1) >> 1;
+      if (starts[mid] <= offset) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return low;
+  }
+
+  static bool _sameRange(HighlightRange a, HighlightRange b) =>
+      a.start == b.start &&
+      a.end == b.end &&
+      a.color == b.color &&
+      a.priority == b.priority &&
+      a.background == b.background &&
+      a.fontWeight == b.fontWeight &&
+      a.decoration == b.decoration &&
+      a.decorationColor == b.decorationColor;
+
+  static bool _sameRanges(List<HighlightRange> a, List<HighlightRange> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (!_sameRange(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  static bool _sameInts(List<int> a, List<int> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+
+  /// 取指定行内涉及的高亮范围（返回全文偏移，由调用方换算行内偏移）
+  List<HighlightRange> _rangesForLine(int index, int lineLength) {
+    if (_lineStarts.isEmpty || index < 0 || index >= _lineStarts.length) return const [];
+    final _LineRangesEntry? cached = _lineRangesCache[index];
+    if (cached != null && cached.matches(lineLength, _rangesVersion)) {
+      return cached.ranges;
+    }
+    final int lineStart = _lineStarts[index];
+    final int lineEnd = lineStart + lineLength;
+    final List<HighlightRange> result = [];
+    int i = HighlightRangeResolver.firstOverlappingIndex(_ranges, lineStart);
+    while (i < _ranges.length && _ranges[i].start < lineEnd) {
+      result.add(_ranges[i]);
+      i++;
+    }
+    if (_lineRangesCache.length > 4096) _lineRangesCache.clear();
+    _lineRangesCache[index] = _LineRangesEntry(lineLength, _rangesVersion, result);
+    return result;
+  }
+
+  /// 生成高亮配置指纹，用于判断是否需要重新解析
+  String _configSignatureOf() {
+    final SettingsService settings = SettingsService.instance;
+    final StringBuffer buffer = StringBuffer()
+      ..write(settings.dialogueHighlightEnabled)
+      ..write('|')
+      ..write(settings.highlightBoldEnabled)
+      // 句子首字开关变化后行内切片方式随之改变，需重新计算句首缓存
+      ..write('|')
+      ..write(settings.sentenceLeadEmphasisEnabled)
+      ..write('|')
+      ..write(_sentenceLeadEnabled);
+
+    // 关键词修饰键状态决定是否参与大纲关键词高亮；按住时还需纳入关键词索引版本
+    buffer
+      ..write('|')
+      ..write(ctrlPressed);
+    if (ctrlPressed) {
+      buffer
+        ..write('|')
+        ..write(outlineKeywordService?.revision ?? -1);
+    }
+
+    // 自定义高亮只需比对「是否启用 + 修订号」：任何词库改动都会递增修订号，
+    // 避免每次输入都把全部词条拼进指纹（词库上百条时这段字符串开销不小）
+    final CustomHighlightService? service = customHighlightService;
+    buffer
+      ..write('|')
+      ..write(service?.enabled ?? false)
+      ..write('|')
+      ..write(service?.revision ?? -1);
+
+    // 敏感词标红开关与词库版本共同决定是否参与高亮、是否需要重新解析词条
+    final SensitiveWordState? sensitiveState = sensitiveWord;
+    buffer
+      ..write('|')
+      ..write(sensitiveState?.highlightEnabled ?? false)
+      ..write('|')
+      ..write(sensitiveState?.colorHex ?? '')
+      ..write('|')
+      ..write(sensitiveState?.revision ?? -1);
+    return buffer.toString();
+  }
+}
+
+/// 行级切片缓存条目：命中前校验行长与范围版本，避免过期数据着色
+class _LineRangesEntry {
+  const _LineRangesEntry(this.lineLength, this.version, this.ranges);
+
+  final int lineLength;
+  final int version;
+  final List<HighlightRange> ranges;
+
+  bool matches(int otherLength, int otherVersion) =>
+      lineLength == otherLength && version == otherVersion;
+}

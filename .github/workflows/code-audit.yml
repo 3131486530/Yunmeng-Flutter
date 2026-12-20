@@ -1,0 +1,95 @@
+name: Code audit
+# 全量静态审计：先生成 drift 代码，再把 analyze 的 warning/info 全量落到日志，供人工分诊
+# 只做检测与测试，不产出安装包，不进发布链路
+# 硬门禁：analyze 出现 error（或 analyze 未正常执行）即失败，单测失败即失败；
+# warning/info 只落日志供人工分诊，不阻断
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/code-audit.yml'
+      - 'lib/**'
+      - 'test/**'
+      - 'third_party/re_editor/**'
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      # drift 的内存数据库测试要在宿主上加载 sqlite3 动态库
+      - name: Install sqlite3 runtime
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+
+      - name: Pub get
+        run: flutter pub get
+
+      - name: Generate drift code
+        run: flutter pub run build_runner build --build-filter="lib/core/data/app_database.g.dart"
+
+      - name: Analyze all
+        run: |
+          set +e
+          flutter analyze --no-pub lib test > "$RUNNER_TEMP/a.log" 2>&1
+          rc=$?
+          echo "===== SUMMARY ====="
+          tail -3 "$RUNNER_TEMP/a.log"
+          echo "===== BY CODE ====="
+          grep -oE '• [a-z_]+$' "$RUNNER_TEMP/a.log" | sort | uniq -c | sort -rn | head -40
+          echo "===== BY SEVERITY ====="
+          grep -oE '(error|warning|info) •' "$RUNNER_TEMP/a.log" | sort | uniq -c
+          echo "===== ERRORS ALL ====="
+          grep -E 'error •' "$RUNNER_TEMP/a.log" | head -200
+          echo "===== WARNINGS ALL ====="
+          grep -E 'warning •' "$RUNNER_TEMP/a.log" | head -400
+          echo "===== INFOS ALL ====="
+          grep -E 'info •' "$RUNNER_TEMP/a.log" | head -400
+          echo "===== END ====="
+          # 硬门禁只认编译错误：warning/info 照旧只落日志供人工分诊，
+          # 不能因为 analyze 默认 --fatal-warnings 把 warning 也变成阻断。
+          errs=$(grep -cE 'error •' "$RUNNER_TEMP/a.log")
+          if [ "$errs" -gt 0 ]; then
+            echo "::error::flutter analyze 存在 $errs 处编译错误（exit $rc），审计失败"
+            exit 1
+          fi
+          # analyze 自己没跑完（依赖缺失、生成代码残缺、SDK 异常等）同样判失败，
+          # 不能把「没跑到」当成「没有错误」放过去。
+          if ! grep -qE 'issues? found|No issues found' "$RUNNER_TEMP/a.log"; then
+            echo "::error::flutter analyze 未正常完成（exit $rc），审计失败"
+            tail -40 "$RUNNER_TEMP/a.log"
+            exit 1
+          fi
+          echo "analyze 无 error（warning/info 已落日志，供人工分诊）"
+
+      - name: Unit tests verbose
+        run: |
+          set +e
+          flutter test --reporter expanded > "$RUNNER_TEMP/t.log" 2>&1
+          trc=$?
+          echo "===== FAILED TESTS ====="
+          grep -E '\[E\]|Some tests failed|All tests passed' "$RUNNER_TEMP/t.log" | head -60
+          echo "===== TEST TAIL ====="
+          tail -80 "$RUNNER_TEMP/t.log"
+          echo "===== TEST END ====="
+          if [ "$trc" -ne 0 ]; then
+            echo "::error::flutter test 失败（exit $trc）"
+            exit "$trc"
+          fi
+
+      # fork 单测是硬门禁：失败即整个 job 失败，不再 exit 0 兜底。
+      # 本机无 Flutter，段落缓存/坐标换算/选区换算这些契约只能靠这里守。
+      - name: Pub get (re_editor fork)
+        working-directory: third_party/re_editor
+        run: flutter pub get
+
+      - name: Unit tests (re_editor fork)
+        working-directory: third_party/re_editor
+        run: flutter test --reporter expanded

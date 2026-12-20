@@ -1,0 +1,470 @@
+name: Build Android release
+# trigger: chapter undo focus handoff 2026-11-30
+# trigger-refresh: 关系图二期，思维导图自动布局（左右树/折叠/Tab 加子节点）
+# trigger-refresh: 节点行构建拆分（_buildNodeTile 子逻辑抽出）
+# trigger-refresh: 重跑 CI（上一轮 Build release APK 卡住 30 分钟被取消）5.3.9900026+170
+# trigger-refresh: 字数统计弹窗改为自定义浮动卡片 5.3.9900027+171
+# trigger-refresh: 白板眼睛图标详情弹窗改为自定义浮动卡片 5.3.9900028+172
+# trigger-refresh: 白板详情卡片标题跟随白板字体设置 5.3.9900029+173
+# trigger-refresh: 白板设定名/白板名跟随标题字体、敏感词命中结果放大并完整展示 5.3.9900039+185
+# trigger-refresh: 云同步移除自动同步开关，冲突副本批量处理与云端副本清理 5.3.9900098+252
+# trigger-refresh: 大纲编辑器专注模式（当前节点）+ 移动端格式卡片开关 5.3.9900115+270；单轮构建超 10 分钟即视为卡死
+# trigger-refresh: 图片清理避开撤销栈引用、合并节点保留备注图片表格 5.3.9900129+286（上一轮 Build release APK 触达 25 分钟上限被取消）
+# trigger-refresh: 同步预演点同步后的阻断原因提示 5.3.9900175+337（上一轮 run 48221622264 超 10 分钟未完成，判定卡死重跑）
+# trigger-refresh: 查找栏选区越界收敛、备注图片选择空列表加固 5.3.9900191+353；章节标题程序化插入选区收敛 5.3.9900192+354（run 48280062853 超 10 分钟判定卡死，已重跑通过）
+# trigger-refresh: 平台残留字体与注释清理 5.3.9900215+381；构建步骤加 12 分钟硬超时（正常 6-7 分钟，超 10 分钟按卡死处理）
+# trigger-refresh: 依赖治理落地（SDK 约束对齐 Dart 3.14.3、pubspec.lock 入库、启用 dependabot）5.3.9900241+409
+
+# 签名两种模式：
+# 1) 仓库 Secrets 里配齐 ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD /
+#    ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD 时，用正式发布密钥签名：签名固定、
+#    可覆盖安装、具备上架条件；
+# 2) 未配置时退回仓库内公开的固定测试密钥，签名同样固定（可直接覆盖安装），
+#    但只适合自测，不能上架，也不能覆盖已安装的正式签名版本。
+# 具体生成与配置步骤见 docs/release-signing.md。
+on:
+  workflow_dispatch:
+    inputs:
+      update_goldens:
+        description: '重新生成 golden 基准图（PNG 以 base64 输出到日志）'
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      # 编辑器内核在 third_party/re_editor，漏掉这一条会让内核修复推上去不出包
+      - 'third_party/**'
+      - 'android/**'
+      - 'assets/**'
+      # 测试也是门禁的一部分（flutter test / flutter analyze 都会跑），改了测试就要出包验证
+      - 'test/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/build-android-debug.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # 正常 4~5 分钟；依赖冷缓存时单次 flutter build 内部限时 15 分钟，
+    # job 级上限必须大于该值，否则构建还在跑就被整轮取消（历史上多次因此丢包）
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      - name: Prepare signing key
+        # 优先用仓库 Secrets 里配置的正式发布密钥出包：签名固定，新包能直接覆盖旧包，
+        # 也具备上架条件。下列四个 Secrets 缺任意一个都按“未配置正式签名”处理：
+        #   ANDROID_KEYSTORE_BASE64     签名库文件（.jks / .p12）的 base64，可不分行
+        #   ANDROID_KEYSTORE_PASSWORD   签名库口令
+        #   ANDROID_KEY_ALIAS           密钥别名
+        #   ANDROID_KEY_PASSWORD        密钥口令（可与库口令相同）
+        # 未配置时退回仓库内公开的固定测试密钥（android/ci/quickwrite-ci-test.p12.b64）：
+        # 签名同样固定、可直接覆盖安装，但只适合自测，不能上架。
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          DEFAULT_PASS=quickwrite2014
+          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ] && [ -n "${RELEASE_KEY_ALIAS:-}" ]; then
+            echo "签名：正式发布密钥（来自仓库 Secrets）"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > android/app/release-upload.jks
+            STORE_FILE=release-upload.jks
+            STORE_PASS="$KEYSTORE_PASSWORD"
+            ALIAS="$RELEASE_KEY_ALIAS"
+            KEY_PASS="${RELEASE_KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+            # 密钥库格式不要求配置者自己记：先按 JKS 解，解不开就是 PKCS12
+            if keytool -list -storetype JKS \
+              -keystore "android/app/$STORE_FILE" \
+              -storepass "$STORE_PASS" >/dev/null 2>&1; then
+              STORE_TYPE=JKS
+            else
+              STORE_TYPE=PKCS12
+            fi
+            echo "密钥库格式：$STORE_TYPE"
+            # 输出证书指纹，便于和已装机版本核对是不是同一把签名
+            keytool -list -v -storetype "$STORE_TYPE" \
+              -keystore "android/app/$STORE_FILE" \
+              -storepass "$STORE_PASS" -alias "$ALIAS" 2>/dev/null \
+              | grep -E "SHA256:|Alias name|别名" || true
+          else
+            echo "::notice::未配置正式签名 Secrets，本次用 CI 固定测试密钥出包（可覆盖安装，不能上架）"
+            B64_FILE=android/ci/quickwrite-ci-test.p12.b64
+            STORE_PASS=$DEFAULT_PASS
+            KEY_PASS=$DEFAULT_PASS
+            if [ -f "$B64_FILE" ]; then
+              base64 -d "$B64_FILE" > android/app/quickwrite-ci-test.p12
+              STORE_FILE=quickwrite-ci-test.p12
+              STORE_TYPE=PKCS12
+              ALIAS=quickwrite-ci
+            else
+              echo "::warning::未找到固定测试密钥，退回临时生成（本次签名不固定）"
+              keytool -genkeypair -v \
+                -keystore android/app/quickwrite-test.jks \
+                -storetype JKS \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -alias quickwrite-test \
+                -storepass "$DEFAULT_PASS" \
+                -keypass "$DEFAULT_PASS" \
+                -dname "CN=Yunmeng CI Test,O=Yunmeng,C=CN"
+              STORE_FILE=quickwrite-test.jks
+              STORE_TYPE=JKS
+              ALIAS=quickwrite-test
+            fi
+          fi
+
+          cat > android/key.properties <<EOF
+          storeFile=$STORE_FILE
+          storePassword=$STORE_PASS
+          keyAlias=$ALIAS
+          keyPassword=$KEY_PASS
+          storeType=$STORE_TYPE
+          EOF
+          cat android/key.properties
+
+      - name: Cache Gradle and pub
+        # 缓存命中时依赖不再走网络，既提速也避开 Maven Central 的 429 限流
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.pub-cache
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Install Gradle mirror init script
+        # Maven Central 会针对共享出口 IP 返回 429，把镜像前置后再走依赖解析
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.gradle/init.d
+          cp android/ci/gradle-mirror-init.gradle ~/.gradle/init.d/ci-mirror.gradle
+          cat ~/.gradle/init.d/ci-mirror.gradle | head -5
+
+      - name: Fetch packages
+        run: flutter pub get
+      - name: Generate drift code
+        run: |
+          flutter pub run build_runner build --build-filter="lib/core/data/app_database.g.dart"
+          ls -l lib/core/data/app_database.g.dart
+
+      # golden 基准图与渲染环境强绑定，只能在 CI 固定环境下生成一次再随仓库提交。
+      # 触发方式二选一：手动 dispatch 勾选 update_goldens（需 Actions 写权限），
+      # 或提交信息里带 [golden] 标记（当前 token 只有 contents 权限，走这条）。
+      # 生成的 PNG 以 base64 打印到日志，由维护者取回提交；日常 push 不会走这一步。
+      - name: Update golden baselines
+        if: ${{ inputs.update_goldens == true || contains(github.event.head_commit.message, '[golden]') }}
+        run: |
+          set -o pipefail
+          flutter test --update-goldens --dart-define=GOLDEN_UPDATE=true test/goldens
+          ls -l test/goldens/goldens || true
+          for f in test/goldens/goldens/*.png; do
+            echo "GOLDEN_BEGIN $(basename "$f")"
+            base64 -w0 "$f"
+            echo ""
+            echo "GOLDEN_END $(basename "$f")"
+          done
+
+      # 打包前先跑单元测试：断言失败就不出包，避免把错误逻辑打进 apk
+      - name: Run unit tests
+        run: flutter test --reporter expanded
+
+      # fork 内的自研改动（段落缓存指纹、视觉首行缩进、行偏移表）都是库私有成员，
+      # 宿主仓库的 test/ 拿不到，只能由 fork 自己的单测覆盖。同样放在打包之前：
+      # 断言失败就不出包，避免把排版/光标换算错误打进 apk。
+      - name: Run re_editor fork tests
+        run: |
+          set -euo pipefail
+          cd third_party/re_editor
+          flutter pub get
+          flutter test --reporter expanded
+
+      # 静态检查是硬门禁，但只对 error 级别生效。
+      # flutter analyze 默认 fatal-infos=true，历史遗留 info/warning 会让它无差别返回非零
+      # （当前全仓库约 8700 条，绝大多数是 Flutter 3.50 起 package:flutter/material.dart
+      # 的 deprecated 提示），不放宽的话门禁只会把出包卡死而拦不住真问题。
+      # 关掉 info/warning 致命性后，未定义符号、类型不匹配这类真正的编译期错误仍然当场拦下。
+      - name: Analyze (errors only)
+        run: |
+          set -o pipefail
+          rc=0
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib test > "$RUNNER_TEMP/analyze.log" 2>&1 || rc=$?
+          echo "----- fatal errors -----"
+          grep -E "error •" "$RUNNER_TEMP/analyze.log" | head -100 || true
+          echo "----- summary -----"
+          tail -3 "$RUNNER_TEMP/analyze.log" || true
+          exit $rc
+
+      # 正常构建 6-7 分钟即可完成；超过 10 分钟还在跑基本都是拉依赖/Gradle 卡死。
+      # 这里单次尝试硬上限 9 分钟，超时立刻杀掉（timeout -k）并自动重试，
+      # 不再靠 step 级 12 分钟超时白等到上限。
+      - name: Build release APK (AOT)
+        timeout-minutes: 30
+        # 只打 arm64，与正式包保持一致；versionCode 用 pubspec 基数 + 运行号，
+        # 保证每次递增，能直接覆盖安装上一次的测试包。
+        env:
+          # 依赖下载失败时由 Gradle 自身重试，缓解仓库限流导致的偶发失败
+          # max.tentatives 控制单次请求的尝试次数，initial.backoff 为首次退避毫秒数（指数增长）
+          GRADLE_OPTS: "-Dorg.gradle.internal.repository.max.tentatives=10 -Dorg.gradle.internal.repository.initial.backoff=3000 -Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=120000"
+        run: |
+          # GitHub 默认以 bash -e 运行，必须先关掉 -e，否则首次构建失败就会直接退出，
+          # 下面的重试逻辑根本不会执行。
+          set +e -uo pipefail
+          FULL_VERSION="$(awk '/^version:/ {print $2; exit}' pubspec.yaml | tr -d '"')"
+          APP_VERSION="${FULL_VERSION%%+*}"
+          BASE_CODE="${FULL_VERSION##*+}"
+          CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          echo "构建 ${APP_VERSION}+${CODE}"
+
+          # gradlew 在 Windows 侧提交时可能丢执行位，先补上，避免预热与构建直接失败
+          chmod +x android/gradlew 2>/dev/null || true
+
+          # 预热 gradle wrapper：把 Gradle 发行包下载/插件解析放到正式构建之外，
+          # 这样“卡在下载”不会吃掉构建时间预算，也不会被误判成编译卡死。
+          echo "::group::预热 Gradle"
+          for warm in 1 2; do
+            if ( cd android && timeout 240 ./gradlew --version >/tmp/gradlew-warm.log 2>&1 ); then
+              echo "Gradle 预热完成（第 ${warm} 次）"
+              break
+            fi
+            echo "Gradle 预热第 ${warm} 次失败或超时，尾部日志："
+            tail -15 /tmp/gradlew-warm.log || true
+            sleep 10
+          done
+          echo "::endgroup::"
+
+          ATTEMPT_TIMEOUT=540   # 单次尝试硬上限 9 分钟，正常 6-7 分钟完成
+          STALL_KILL=15         # 超时后宽限 15s 再强杀
+
+          for attempt in 1 2 3; do
+            echo "::group::构建尝试 ${attempt}"
+            attempt_start=$SECONDS
+            timeout -k "${STALL_KILL}" "${ATTEMPT_TIMEOUT}" \
+              flutter build apk --release \
+                --target-platform android-arm64 \
+                --build-name "${APP_VERSION}" \
+                --build-number "${CODE}" 2>&1 | tee -a /tmp/build.log
+            rc=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            echo "第 ${attempt} 次尝试结束：rc=${rc}，用时 $((SECONDS - attempt_start))s，累计日志 $(wc -c < /tmp/build.log) 字节"
+
+            if [ "${rc}" -eq 0 ] && [ -f build/app/outputs/flutter-apk/app-release.apk ]; then
+              exit 0
+            fi
+
+            if [ "${rc}" -eq 124 ] || [ "${rc}" -eq 137 ]; then
+              echo "::warning::单次构建超过 ${ATTEMPT_TIMEOUT}s，判定卡死，已强杀并重试"
+            fi
+
+            # 失败时把编译日志尾部直接打到当前步骤，避免只能靠下载日志定位
+            echo "::group::构建日志尾部"
+            tail -80 /tmp/build.log || true
+            echo "::endgroup::"
+
+            # 停掉残留 gradle daemon，避免下次尝试被文件锁挡住而再次卡死
+            ( cd android && timeout 60 ./gradlew --stop >/dev/null 2>&1 ) || true
+
+            # 只有超时/卡死才重试；真实编译错误重试也没用，立即失败尽快暴露问题
+            if [ "${rc}" -ne 124 ] && [ "${rc}" -ne 137 ]; then
+              echo "::error::构建出现真实错误（rc=${rc}），不重试"
+              exit 1
+            fi
+
+            if [ "${attempt}" -eq 3 ]; then
+              echo "::error::连续 3 次构建失败"
+              exit 1
+            fi
+            echo "第 ${attempt} 次失败，20s 后重试"
+            sleep 20
+          done
+
+      - name: Dump build log on failure
+        # 构建失败时把输出推到 ci-log 分支，便于不进 GitHub 页面直接定位编译错误
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          cp /tmp/build.log ci-build.log 2>/dev/null || echo "no log captured" > ci-build.log
+          git config user.name "ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          git checkout --orphan ci-log-tmp 2>/dev/null || git checkout ci-log-tmp
+          git add -f ci-build.log
+          git commit -m "ci build log for ${GITHUB_SHA:0:7}" || true
+          git push -f origin HEAD:ci-log
+
+      - name: Strip NOTICES.Z and resign APK
+        # Flutter 生成的 assets/flutter_assets/NOTICES.Z（约 120KB）无法通过 Gradle 资源过滤排除，
+        # 这里在打包完成后直接从 zip 中删除条目并用同一密钥重签，失败则保留原包不影响发布。
+        run: |
+          set -uo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          KP="android/key.properties"
+          if [ ! -f "$APK" ] || [ ! -f "$KP" ]; then echo "::warning::缺少 APK 或 key.properties，跳过"; exit 0; fi
+          if ! unzip -l "$APK" | grep -q "NOTICES.Z"; then echo "APK 内已无 NOTICES.Z"; exit 0; fi
+          val() { sed -n "s/^$1=//p" "$KP" | tail -1 | tr -d '\r'; }
+          STORE="$(val storeFile)"; PASS="$(val storePassword)"
+          ALIAS="$(val keyAlias)"; KPASS="$(val keyPassword)"; STYPE="$(val storeType)"
+          KS="android/app/$STORE"; [ -f "$KS" ] || KS="android/$STORE"
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          W="$(mktemp -d)"
+          cp "$APK" "$W/in.apk"
+          if ! zip -q -d "$W/in.apk" "assets/flutter_assets/NOTICES.Z"; then
+            echo "::warning::剔除 NOTICES.Z 失败，保留原包"; exit 0
+          fi
+          "$BT/zipalign" -f -p 4 "$W/in.apk" "$W/aligned.apk"
+          STYPE_ARG=""; [ -n "$STYPE" ] && STYPE_ARG="--ks-type $STYPE"
+          if "$BT/apksigner" sign --ks "$KS" $STYPE_ARG --ks-pass "pass:$PASS" \
+               --ks-key-alias "$ALIAS" --key-pass "pass:$KPASS" "$W/aligned.apk" \
+             && "$BT/apksigner" verify "$W/aligned.apk"; then
+            cp "$W/aligned.apk" "$APK"
+            echo "NOTICES.Z 已剔除并重签，APK 大小 $(stat -c%s "$APK") 字节"
+          else
+            echo "::warning::重签失败，保留原包"
+          fi
+
+      - name: Report APK size breakdown
+        if: always()
+        run: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$APK" ]; then echo "APK 不存在，跳过体积统计"; exit 0; fi
+          echo "APK_TOTAL_BYTES=$(stat -c%s "$APK")"
+          echo "=== 条目按未压缩大小 TOP40 ==="
+          unzip -l "$APK" | awk 'NR>3 && $1 ~ /^[0-9]+$/ {printf "%10d  %s\n", $1, $4}' | sort -rn | head -40
+          echo "=== 分类汇总（未压缩） ==="
+          unzip -l "$APK" | awk 'NR>3 && $1 ~ /^[0-9]+$/ {split($4,a,"/"); k=a[1]; if(a[1]=="assets"||a[1]=="lib"||a[1]=="res") k=a[1]"/"a[2]; s[k]+=$1} END {for (k in s) printf "%10d  %s\n", s[k], k}' | sort -rn | head -25
+          echo "=== 条目按压缩后大小 TOP25 ==="
+          unzip -v "$APK" | awk 'NR>3 && $1 ~ /^[0-9]+$/ {printf "%10d %10d %s\n", $1, $3, $8}' | sort -k2 -rn | head -25
+
+      - name: Rename artifact
+        run: |
+          set -euo pipefail
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK"
+          FULL_VERSION="$(awk '/^version:/ {print $2; exit}' pubspec.yaml | tr -d '"')"
+          APP_VERSION="${FULL_VERSION%%+*}"
+          cp "$APK" "Yunmeng-${APP_VERSION}-android-arm64.apk"
+          ls -lh Yunmeng-*-android-arm64.apk
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: Yunmeng-android-arm64
+          path: Yunmeng-*-android-arm64.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish to debug release
+        # 固定 tag，手机端打开 releases 页就能直接下载 apk，不必登录下 artifact。
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="android-debug"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "安卓自测包（自动构建）" \
+              --notes "由 GitHub Actions 以 release 模式（AOT）构建，测试签名，可直接安装；装过正式版需先卸载。"
+          fi
+
+          # 该 release 长期只保留单版本：上传前先删掉同名旧资产，上传成功后再清掉其余历史包。
+          # 分两步是为了上传失败时旧的可用包还在，避免 release 短暂无包可下。
+          APK="$(ls Yunmeng-*-android-arm64.apk | head -n 1)"
+          test -f "$APK"
+          APK_NAME="$(basename "$APK")"
+          APK_SIZE="$(stat -c%s "$APK")"
+          APK_SHA256="$(sha256sum "$APK" | awk '{print $1}')"
+          echo "本次上传：${APK_NAME} ${APK_SIZE} 字节 sha256=${APK_SHA256}"
+
+          EXISTING="$(gh release view "$TAG" --json assets --jq '.assets[].name' || true)"
+          if printf '%s\n' "$EXISTING" | grep -Fxq "$APK_NAME"; then
+            echo "删除同名旧资产：${APK_NAME}"
+            gh release delete-asset "$TAG" "$APK_NAME" --yes
+          fi
+
+          gh release upload "$TAG" "$APK"
+
+          # 上传后核对远端资产：长度与摘要都要与本地一致。
+          # 客户端拿到摘要后会在下载完成后校验，发布端先把关一次，
+          # 免得把一个上传不完整的包推给所有用户
+          REMOTE_JSON="$(gh release view "$TAG" --json assets)"
+          REMOTE_SIZE="$(printf '%s' "$REMOTE_JSON" | jq -r --arg n "$APK_NAME" '.assets[] | select(.name==$n) | .size' | head -n 1)"
+          REMOTE_DIGEST="$(printf '%s' "$REMOTE_JSON" | jq -r --arg n "$APK_NAME" '.assets[] | select(.name==$n) | (.digest // "")' | head -n 1)"
+          echo "远端资产：size=${REMOTE_SIZE} digest=${REMOTE_DIGEST:-（接口未提供）}"
+          if [ "$REMOTE_SIZE" != "$APK_SIZE" ]; then
+            echo "::error::远端资产长度与本地不一致（${REMOTE_SIZE} != ${APK_SIZE}）"
+            exit 1
+          fi
+          if [ -n "$REMOTE_DIGEST" ] && [ "$REMOTE_DIGEST" != "sha256:${APK_SHA256}" ]; then
+            echo "::error::远端资产摘要与本地不一致（${REMOTE_DIGEST} != sha256:${APK_SHA256}）"
+            exit 1
+          fi
+
+          # 上传成功后清理其余旧版本资产，保持 release 内只有一个 apk
+          printf '%s\n' "$EXISTING" | while IFS= read -r name; do
+            [ -z "$name" ] && continue
+            [ "$name" = "$APK_NAME" ] && continue
+            echo "删除旧资产：${name}"
+            gh release delete-asset "$TAG" "$name" --yes || echo "::warning::删除资产 ${name} 失败，已跳过"
+          done
+
+          # 说明里带上文件名、大小与 SHA-256：应用会用接口的 digest 校验，
+          # 用户在发布页手动下载时也能自己核对一遍
+          gh release edit "$TAG" --notes "$(printf '最近一次构建：%s，commit %s\n\n安装包：%s（%s 字节）\n\nSHA-256：%s\n' \
+            "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${GITHUB_SHA:0:7}" "$APK_NAME" "$APK_SIZE" "$APK_SHA256")"
+# build trigger 5.3.44
+
+# retrigger 1796062903
+
+# retrigger 1796500123
+
+# retrigger 1796500999
+
+# retrigger 1796368980
+# trigger-refresh: 重跑 CI 产出 5.3.9900040+186（上一轮 Build release APK 卡住被取消）
+# trigger-refresh: 段落整理默认断行标点调整 5.3.9900043+189
+# retrigger 1796523000 assembleRelease 卡住重跑 5.3.9900043+189
+# trigger-refresh: 快捷符号栏顺序与成对符号只显示右符号 5.3.9900044+190
+# trigger-refresh: 快捷符号栏成对符号改为显示左符号 5.3.9900045+191
+# trigger-refresh: 正文编辑器新增蓝鲸光标 5.3.9900046+192
+# trigger-refresh: 光标改为像素风勇者之剑 5.3.9900047+193，修正压字与像素密度
+# trigger-refresh: 云同步与保存链路五处缺陷修复重跑构建 5.3.9900120+275（上轮 Build release APK 触达 job 10 分钟上限被取消）
+# ci-retrigger: 20261209T183520Z 上一轮 NDK 28.2.13676358 下载损坏导致 InstallFailedException，重跑一次
+# android build retrigger 2026-12-10：重新触发构建
+# ci-retrigger: 20261210T1955Z 第二批平台代码删除后重跑，并加静态检查与失败日志尾部输出
+# trigger-refresh: isar 生成代码改为 .isar.dart 脱离 build_runner 管辖，接入 drift_dev 生成 app_database.g.dart
+
+# trigger-refresh: release AOT 构建 + isar 彻底下线 5.3.9900224+392

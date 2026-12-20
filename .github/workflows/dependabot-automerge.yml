@@ -1,0 +1,105 @@
+name: Dependabot auto-merge
+# 承接 Dependabot verify 的结果：通过则自动合并，未通过则说明原因。
+# 关键点：本工作流由 workflow_run 触发，运行在默认分支上下文、拥有写权限，
+# 且全程只用 API 操作，不 checkout / 不执行 PR 里的代码，避免提权风险。
+# 规则：
+#   1) 验证失败 → 不合并，在 PR 上写原因；
+#   2) 涉及 vendor 过的包（本地改过源码、被 dependency_overrides 接管）→ 直接关闭并说明，
+#      这类包升级会冲掉本地源码或与本地版本冲突；安全更新 PR 不受 dependabot.yml 的 ignore 约束，
+#      所以必须在这里兜住；
+#   3) 只自动合并 semver patch / minor；major 留在 PR 列表里等人确认；
+#   4) 合并用 squash 并删除 dependabot 分支。
+on:
+  workflow_run:
+    workflows: ["Dependabot verify"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.pull_requests[0].number != null
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Download merge decision
+        uses: actions/download-artifact@v5
+        with:
+          name: dependabot-decision
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Decide and merge
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          FALLBACK_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          set -euo pipefail
+
+          PR="$FALLBACK_PR"
+          NAMES=""
+          TYPE=""
+          if [ -f decision.json ]; then
+            PR="$(sed -n 's/.*"pr": *\([0-9][0-9]*\).*/\1/p' decision.json | head -1)"
+            NAMES="$(sed -n 's/.*"dependency_names": *"\([^"]*\)".*/\1/p' decision.json | head -1)"
+            TYPE="$(sed -n 's/.*"update_type": *"\([^"]*\)".*/\1/p' decision.json | head -1)"
+            [ -n "$PR" ] || PR="$FALLBACK_PR"
+          fi
+          echo "PR=$PR"
+          echo "dependencies=[$NAMES]"
+          echo "update_type=[$TYPE]"
+
+          # vendor 过的包：本地源码改过 import，并由 dependency_overrides 接管，
+          # 自动升级会直接冲掉 third_party 里的改动，一律拒绝。
+          VENDOR=" path re_editor webdav_client_plus flex_color_picker flex_seed_scheme "
+          for n in $(echo "$NAMES" | tr ',' ' '); do
+            case "$VENDOR" in
+              *" $n "*)
+                echo "::warning::命中 vendor 包：$n，关闭该 PR"
+                gh pr close "$PR" --comment "自动拒绝：\`$n\` 是本仓库用 \`third_party/\` 本地版本托管的依赖（改过源码并由 dependency_overrides 接管）。官方版本升级会覆盖这些本地修改，因此不会自动合并。若确实需要升级该包，请在对话里提出，我会手工同步 vendor 源码后再升级。" || true
+                exit 0
+                ;;
+            esac
+          done
+
+          # 只自动合并 patch / minor。major 升级留在 PR 列表，等人工确认。
+          case "$TYPE" in
+            *semver-patch*|*semver-minor*)
+              echo "允许自动合并：$TYPE"
+              ;;
+            *)
+              echo "::notice::非 patch/minor 升级，跳过自动合并（$TYPE）"
+              gh pr comment "$PR" --body "验证已通过（依赖解析、代码生成、单元测试、静态检查），但本次是 \`$TYPE\` 级别升级，可能包含不兼容变更，未自动合并，等确认后再处理。" || true
+              exit 0
+              ;;
+          esac
+
+          gh pr merge "$PR" --squash --delete-branch
+          gh pr comment "$PR" --body "验证通过（依赖解析、代码生成、单元测试、静态检查全部成功），已自动 squash 合并到 main 并删除分支。依赖升级不改变应用版本号，因此不会单独出包；下次正常改动时会一并构建发布。" || true
+
+  report-failure:
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.pull_requests[0].number != null
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Comment failure on PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          gh pr comment "$PR" --body "验证未通过（结论：${{ github.event.workflow_run.conclusion }}），未自动合并。查看日志：$RUN_URL" || true

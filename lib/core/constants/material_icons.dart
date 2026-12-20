@@ -1,0 +1,29 @@
+// ignore_for_file: constant_identifier_names
+
+import 'package:material_ui/material_ui.dart';
+
+class MaterialIcons {
+  static const IconData format_h1 = IconData(0xf85d, fontFamily: 'MaterialIconsOutlined');
+  static const IconData format_h2 = IconData(0xf85e, fontFamily: 'MaterialIconsOutlined');
+  static const IconData format_h3 = IconData(0xf85f, fontFamily: 'MaterialIconsOutlined');
+  static const IconData format_title = IconData(0xe264, fontFamily: 'MaterialIconsOutlined');
+  static const IconData format_bold = IconData(0xe238, fontFamily: 'MaterialIconsOutlined');
+  static const IconData format_italic = IconData(0xe23f, fontFamily: 'MaterialIconsOutlined');
+  static const IconData format_underlined = IconData(0xe249, fontFamily: 'MaterialIconsOutlined');
+  static const IconData strikethrough_s = IconData(0xe257, fontFamily: 'MaterialIconsOutlined');
+  static const IconData format_letter_spacing_2 = IconData(0xf618, fontFamily: 'MaterialIconsRounded');
+  static const IconData ink_eraser = IconData(0xe6d0, fontFamily: 'MaterialIconsRounded');
+  static const IconData format_text_wrap = IconData(0xf828, fontFamily: 'MaterialIconsRounded');
+  static const IconData save_clock = IconData(0xf398, fontFamily: 'MaterialIconsRounded');
+  static const IconData delete = IconData(0xe872, fontFamily: 'MaterialIconsRoundedSemiBold');
+  static const IconData undo = IconData(0xe166, fontFamily: 'MaterialIconsRoundedSemiBold');
+  static const IconData redo = IconData(0xe15a, fontFamily: 'MaterialIconsRoundedSemiBold');
+  static const IconData format_ink_highlighter = IconData(0xf82b, fontFamily: 'MaterialIconsRounded');
+  static const IconData laps = IconData(0xf6b9, fontFamily: 'MaterialIconsRoundedSemiBold');
+  static const IconData cloud_alert = IconData(0xf3cc, fontFamily: 'MaterialIconsRoundedSemiBold');
+  static const IconData table = IconData(0xf191, fontFamily: 'MaterialIconsRounded');
+  static const IconData table_edit = IconData(0xf3c6, fontFamily: 'MaterialIconsRounded');
+  static const IconData select_check_box = IconData(0xf1fe, fontFamily: 'MaterialIconsRounded');
+  static const IconData view_column = IconData(0xe8ec, fontFamily: 'MaterialIconsRounded');
+  static const IconData book_4 = IconData(0xf53c, fontFamily: 'MaterialIconsRounded');
+}
