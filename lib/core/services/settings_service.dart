@@ -33,7 +33,7 @@ import 'font_service.dart';
 /// final settings = SettingsService.instance.settings;
 ///
 /// // 更新设置
-/// await SettingsService.instance.updateThemeMode(ThemeMode.dark);
+/// await SettingsService.instance.updateThemeMode(ThemeMode.light);
 /// await SettingsService.instance.updateSettings(newSettings);
 /// ```
 class SettingsService {
@@ -359,15 +359,17 @@ class SettingsService {
   // ================= 主题设置相关 =================
 
   /// 获取当前主题模式
-  ThemeMode get themeMode => _settings.themeModeValue;
+  ///
+  /// 应用只保留浅色模式，历史配置中的深色/跟随系统不再生效。
+  ThemeMode get themeMode => ThemeMode.light;
 
   /// 更新主题模式
   ///
-  /// [mode] 新的主题模式
+  /// 应用只保留浅色模式，[mode] 仅作兼容保留，实际一律写入浅色。
   /// 返回是否保存成功
   Future<bool> updateThemeMode(ThemeMode mode) async {
     final newSettings = _settings.copyWith(
-      themeMode: AppSettings.themeModeToString(mode),
+      themeMode: AppSettings.themeModeToString(ThemeMode.light),
     );
 
     if (newSettings == _settings) {
@@ -464,7 +466,7 @@ class SettingsService {
     return updateSettings(newSettings);
   }
 
-  // ================= 暗色模式封面变暗设置相关 =================
+  // ================= 封面变暗设置相关（历史字段，浅色模式下不生效） =================
 
   /// 获取暗色模式下是否让封面变暗
   bool get dimCoverInDarkMode => _settings.dimCoverInDarkMode;

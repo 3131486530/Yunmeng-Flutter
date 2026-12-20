@@ -16,25 +16,23 @@ import 'package:yunmeng/shared/widgets/widgets.dart';
 
 /// 外观设置分组
 ///
-/// 包含主题模式切换和暗色模式下封面变暗选项
+/// 应用只提供浅色模式，包含配色方案、界面字体、界面字号与界面文字颜色
 class AppearanceSection extends ConsumerWidget {
   const AppearanceSection({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final themeProvider = themeHandle(ref);
-    final settingsService = SettingsService.instance;
 
     return SettingSectionCard(
       title: '外观',
       children: [
-        _buildSummaryTile(context, themeProvider, settingsService),
+        _buildSummaryTile(context, themeProvider),
         _buildThemeTile(context, themeProvider),
         // 界面字体：无法枚举系统字体，改为弹窗选择字体文件
         _buildAppFontTile(context, themeProvider),
         _buildAppFontSizeTile(context, themeProvider),
         const _UiFontColorTile(),
-        _buildDimCoverTile(context, settingsService),
         _buildResetAppearanceTile(context),
       ],
     );
@@ -42,37 +40,23 @@ class AppearanceSection extends ConsumerWidget {
 
   /// 当前外观摘要
   ///
-  /// 把主题模式、配色方案、界面字号、界面字体与封面变暗合成一句话，
+  /// 把配色方案、界面字号与界面字体合成一句话，
   /// 用户不逐项展开弹窗也能确认当前观感，也让「恢复默认外观」前有对照。
   Widget _buildSummaryTile(
     BuildContext context,
     ThemeHandle themeProvider,
-    SettingsService settingsService,
   ) {
     return Consumer(
       builder: (context, ref, _) {
         ref.watch(settingsProvider.select((state) => state.revision));
 
-        String modeName;
-        switch (themeProvider.themeMode) {
-          case ThemeMode.light:
-            modeName = '浅色';
-            break;
-          case ThemeMode.dark:
-            modeName = '深色';
-            break;
-          case ThemeMode.system:
-            modeName = '跟随系统';
-            break;
-        }
-
-        final String? paletteName = themeProvider.activeCustomTheme?.name;
+        final String paletteName =
+            themeProvider.activeCustomTheme?.name ?? '默认配色';
         final int percent = (themeProvider.appFontScale * 100).round();
         final List<String> parts = [
-          paletteName == null ? modeName : '$modeName · $paletteName',
+          paletteName,
           '字号 $percent%',
           '字体 ${_currentAppFontLabel(themeProvider)}',
-          if (settingsService.dimCoverInDarkMode) '封面变暗已开启',
         ];
 
         return SettingTile(
@@ -96,17 +80,14 @@ class AppearanceSection extends ConsumerWidget {
 
         // 全部外观项都处于出厂值时禁用入口，避免点了没有任何反应
         final bool isDefault =
-            themeProvider.themeMode == ThemeMode.system &&
-                themeProvider.activeCustomTheme == null &&
+            themeProvider.activeCustomTheme == null &&
                 themeProvider.appFontFamily == null &&
                 (themeProvider.appFontScale - defaultAppFontScale).abs() < 0.001 &&
                 settingsService.uiFontColorLight == null &&
-                settingsService.uiFontColorDark == null &&
-                !settingsService.dimCoverInDarkMode;
+                settingsService.uiFontColorDark == null;
 
         // 逐项列出真正偏离默认值的外观项，弹窗里点名实际影响范围
         final List<String> affected = <String>[
-          if (themeProvider.themeMode != ThemeMode.system) '主题模式',
           if (themeProvider.activeCustomTheme != null) '配色方案',
           if (themeProvider.appFontFamily != null) '界面字体',
           if ((themeProvider.appFontScale - defaultAppFontScale).abs() >= 0.001)
@@ -114,14 +95,13 @@ class AppearanceSection extends ConsumerWidget {
           if (settingsService.uiFontColorLight != null ||
               settingsService.uiFontColorDark != null)
             '文字颜色',
-          if (settingsService.dimCoverInDarkMode) '封面变暗',
         ];
 
         return SettingTile(
           icon: Icons.settings_backup_restore,
           title: '恢复默认外观',
           subtitle: isDefault
-              ? '当前已是默认外观：跟随系统主题、默认配色与默认字体字号'
+              ? '当前已是默认外观：默认配色与默认字体字号'
               : '将重置 ${affected.length} 项：${affected.join('、')}',
           accentColor: Theme.of(context).colorScheme.error,
           enabled: !isDefault,
@@ -156,14 +136,12 @@ class AppearanceSection extends ConsumerWidget {
       cancelText: '取消',
       onConfirm: () async {
         final settingsService = SettingsService.instance;
-        // 顺序要求：先退回系统主题模式，再清除配色方案，避免界面短暂停留在自定义配色上
-        await themeProvider.setThemeMode(ThemeMode.system);
+        // 顺序要求：先清除配色方案，再还原字体字号，避免界面短暂停留在自定义配色上
         await themeProvider.setActiveCustomTheme(null);
         await themeProvider.setAppFontFamily(null);
         await themeProvider.setAppFontScale(AppearanceSection.defaultAppFontScale);
         await settingsService.updateUiFontColorLight(null);
         await settingsService.updateUiFontColorDark(null);
-        await settingsService.updateDimCoverInDarkMode(false);
         if (!context.mounted) return;
         SnackBarService.showSuccess(context, '外观已恢复默认');
       },
@@ -173,33 +151,14 @@ class AppearanceSection extends ConsumerWidget {
   /// 界面字号的默认缩放倍数（与应用配置默认值保持一致）
   static const double defaultAppFontScale = 1.2;
 
-  /// 构建主题切换选项
+  /// 构建配色方案选择项
   Widget _buildThemeTile(BuildContext context, ThemeHandle themeProvider) {
-    String themeName;
-    IconData themeIcon;
-
-    switch (themeProvider.themeMode) {
-      case ThemeMode.light:
-        themeName = '浅色模式';
-        themeIcon = Icons.light_mode;
-        break;
-      case ThemeMode.dark:
-        themeName = '深色模式';
-        themeIcon = Icons.dark_mode;
-        break;
-      case ThemeMode.system:
-        themeName = '跟随系统';
-        themeIcon = Icons.settings_suggest;
-        break;
-    }
-
-    // 激活了非默认配色时，在模式名后补充配色方案名，避免只看到明暗模式
-    final String? paletteName = themeProvider.activeCustomTheme?.name;
-    final String subtitle = paletteName == null ? themeName : '$themeName · $paletteName';
+    final String subtitle =
+        themeProvider.activeCustomTheme?.name ?? '默认配色';
 
     return SettingTile(
-      icon: themeIcon,
-      title: '主题模式',
+      icon: Icons.palette_outlined,
+      title: '配色方案',
       subtitle: subtitle,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -242,26 +201,6 @@ class AppearanceSection extends ConsumerWidget {
             ),
           ),
       ],
-    );
-  }
-
-  /// 构建暗色模式封面变暗选项
-  Widget _buildDimCoverTile(BuildContext context, SettingsService settingsService) {
-    return Consumer(
-      builder: (context, ref, _) {
-        ref.watch(settingsProvider.select((state) => state.revision));
-        return SettingTile(
-          icon: Icons.dark_mode_outlined,
-          title: '暗色模式下封面变暗',
-          subtitle: '开启后，暗色模式下封面图片会添加遮罩，减少对眼睛的刺激',
-          trailing: QwSwitch(
-            value: settingsService.dimCoverInDarkMode,
-            onChanged: (value) async {
-              await settingsService.updateDimCoverInDarkMode(value);
-            },
-          ),
-        );
-      },
     );
   }
 
@@ -399,20 +338,17 @@ class AppearanceSection extends ConsumerWidget {
     );
   }
 
-  /// 显示主题选择对话框
+  /// 显示配色选择对话框
   void _showThemeDialog(BuildContext context, ThemeHandle themeProvider) {
     showDialogBase(
       context: context,
-      title: '主题模式与配色',
+      title: '配色方案',
       width: 400,
       height: 600,
       adaptiveHeight: true,
       borderRadius: 18,
       titleFontSize: 15,
-      content: _ThemePickerContent(
-        currentMode: themeProvider.themeMode,
-        onSelected: (mode) => themeProvider.setThemeMode(mode),
-      ),
+      content: const _ThemePickerContent(),
     );
   }
 }
@@ -697,31 +633,16 @@ class _FontFileTile extends StatelessWidget {
   }
 }
 
-/// 主题选择对话框的内容区域
+/// 配色选择对话框的内容区域
 ///
-/// 上方以三列卡片形式展示明暗模式选项，点击卡片即应用并关闭；
-/// 下方为自定义主题区域，可管理并激活自定义配色方案。
+/// 应用只提供浅色模式，这里只展示并管理配色方案。
 class _ThemePickerContent extends ConsumerWidget {
-  /// 当前主题模式
-  final ThemeMode currentMode;
-
-  /// 选择主题回调
-  final void Function(ThemeMode) onSelected;
-
-  const _ThemePickerContent({
-    required this.currentMode,
-    required this.onSelected,
-  });
+  const _ThemePickerContent();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
     final themeProvider = themeHandle(ref);
-    final String modeLabel = currentMode == ThemeMode.dark
-        ? '深色模式'
-        : currentMode == ThemeMode.light
-            ? '浅色模式'
-            : '跟随系统';
     final String paletteLabel = themeProvider.activeCustomTheme?.name ?? '默认配色';
 
     return SingleChildScrollView(
@@ -730,7 +651,7 @@ class _ThemePickerContent extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // 当前生效状态摘要：把「明暗模式」与「配色方案」两个维度同时呈现
+            // 当前生效状态摘要：展示当前配色方案
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -744,7 +665,7 @@ class _ThemePickerContent extends ConsumerWidget {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '当前生效：$modeLabel · $paletteLabel',
+                      '当前配色：$paletteLabel',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: context.bodySmall?.copyWith(
@@ -757,63 +678,10 @@ class _ThemePickerContent extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: _ThemeCard(
-                    mode: ThemeMode.system,
-                    label: '跟随系统',
-                    icon: Icons.settings_suggest,
-                    selected: currentMode == ThemeMode.system,
-                    onSelected: onSelected,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _ThemeCard(
-                    mode: ThemeMode.light,
-                    label: '浅色',
-                    icon: Icons.light_mode,
-                    selected: currentMode == ThemeMode.light,
-                    onSelected: onSelected,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _ThemeCard(
-                    mode: ThemeMode.dark,
-                    label: '深色',
-                    icon: Icons.dark_mode,
-                    selected: currentMode == ThemeMode.dark,
-                    onSelected: onSelected,
-                  ),
-                ),
-              ],
-            ),
-            // 跟随系统时的行为说明
-            if (currentMode == ThemeMode.system) ...[
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Icon(Icons.info_outline, size: 14, color: colorScheme.onSurfaceVariant),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '跟随系统：深浅色由系统设置自动切换，无需手动选择。',
-                      style: context.bodySmall?.copyWith(
-                        fontSize: 11,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
             // 自定义主题区域
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             Text(
-              '明暗模式与配色方案可自由组合，选择下方配色会叠加到当前模式之上。',
+              '选择下方配色即可切换界面配色，应用固定使用浅色模式。',
               style: context.bodySmall?.copyWith(
                 fontSize: 12,
                 color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
@@ -821,100 +689,6 @@ class _ThemePickerContent extends ConsumerWidget {
             ),
             const CustomThemeSection(),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 单个主题卡片
-///
-/// 选中时显示主色边框、主色图标背景和加粗的主色文字
-class _ThemeCard extends StatelessWidget {
-  /// 该卡片对应的主题模式
-  final ThemeMode mode;
-
-  /// 卡片显示名称
-  final String label;
-
-  /// 卡片图标
-  final IconData icon;
-
-  /// 是否选中
-  final bool selected;
-
-  /// 选中回调
-  final void Function(ThemeMode) onSelected;
-
-  const _ThemeCard({
-    required this.mode,
-    required this.label,
-    required this.icon,
-    required this.selected,
-    required this.onSelected,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final cardColor = selected
-        ? colorScheme.primary.withValues(alpha: 0.08)
-        : Colors.transparent;
-    final borderColor = selected
-        ? colorScheme.primary
-        : colorScheme.outlineVariant.withValues(alpha: 0.5);
-    final iconBgColor = selected
-        ? colorScheme.primary
-        : colorScheme.surfaceContainerHighest;
-    final iconColor = selected
-        ? colorScheme.onPrimary
-        : colorScheme.onSurfaceVariant;
-    final textColor = selected ? colorScheme.primary : colorScheme.onSurface;
-
-    return Material(
-      color: cardColor,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        onTap: () {
-          onSelected(mode);
-          Navigator.of(context).pop();
-        },
-        borderRadius: BorderRadius.circular(14),
-        hoverColor: colorScheme.primary.withValues(alpha: 0.06),
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 8),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: borderColor,
-              width: selected ? 1.5 : 1,
-            ),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // 图标圆形容器
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: iconBgColor,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(icon, size: 22, color: iconColor),
-              ),
-              const SizedBox(height: 10),
-              // 主题名称
-              Text(
-                label,
-                style: context.bodyMedium?.copyWith(
-                  fontSize: 13,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: textColor,
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );
@@ -935,14 +709,8 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
   /// 浅色模式下保存的界面文字颜色（null 表示跟随主题）
   String? get _lightHex => SettingsService.instance.uiFontColorLight;
 
-  /// 深色模式下保存的界面文字颜色（null 表示跟随主题）
-  String? get _darkHex => SettingsService.instance.uiFontColorDark;
-
-  /// 当前亮度对应的一套颜色，供取色面板回显初始值
-  String? get _currentHex {
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
-    return isDark ? _darkHex : _lightHex;
-  }
+  /// 供取色面板回显的初始颜色（固定取浅色一套）
+  String? get _currentHex => _lightHex;
 
   @override
   Widget build(BuildContext context) {
@@ -951,14 +719,12 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
     return SettingTile(
       icon: Icons.color_lens,
       title: '界面字体颜色',
-      subtitle: '浅色与深色模式各存一套，编辑器正文不受影响',
+      subtitle: '仅作用于应用界面文字，编辑器正文不受影响',
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 两套颜色同屏展示：切到另一种模式时不会误以为自定义颜色丢了
-          _buildSchemeSwatch(context, colorScheme, _lightHex, '浅色'),
-          const SizedBox(width: 12),
-          _buildSchemeSwatch(context, colorScheme, _darkHex, '深色'),
+          // 只展示当前生效的一套颜色，未自定义时显示主题文字色
+          _buildSchemeSwatch(context, colorScheme, _lightHex, '当前'),
           const SizedBox(width: 4),
           const Icon(Icons.chevron_right, size: 20),
         ],
@@ -967,9 +733,9 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
     );
   }
 
-  /// 单个明暗模式的颜色预览：色点加简写标签
+  /// 界面文字颜色预览：色点加简写标签
   ///
-  /// 未自定义时色点取当前主题文字色，并用浅色文字与加粗程度区分两种状态。
+  /// 未自定义时色点取当前主题文字色，并用弱化文字与加粗程度区分两种状态。
   Widget _buildSchemeSwatch(
     BuildContext context,
     ColorScheme colorScheme,
@@ -1012,7 +778,6 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
   /// 弹出颜色选择面板：跟随主题或自定义颜色
   Future<void> _showColorSheet() async {
     final colorScheme = Theme.of(context).colorScheme;
-    final bool isDark = Theme.of(context).brightness == Brightness.dark;
     final String? currentHex = _currentHex;
 
     await showFocusSafeBottomSheet<void>(
@@ -1049,11 +814,8 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
                     title: '界面字体颜色',
                     initialColorHex: currentHex,
                     onColorSelected: (colorHex) async {
-                      if (isDark) {
-                        await SettingsService.instance.updateUiFontColorDark(colorHex);
-                      } else {
-                        await SettingsService.instance.updateUiFontColorLight(colorHex);
-                      }
+                      // 应用固定浅色模式，界面文字颜色只写浅色一套
+                      await SettingsService.instance.updateUiFontColorLight(colorHex);
                       if (mounted) setState(() {});
                     },
                   );

@@ -17,7 +17,7 @@ import 'package:yunmeng/core/utils/color_utils.dart';
 @immutable
 class ThemeState {
   const ThemeState({
-    this.themeMode = ThemeMode.system,
+    this.themeMode = ThemeMode.light,
     this.customThemes = const [],
     this.activeCustomThemeId,
     this.appFontFamily,
@@ -177,7 +177,7 @@ class ThemeController extends Notifier<ThemeState> {
     final SettingsService settingsService = SettingsService.instance;
     final ThemeState initial = settingsService.isInitialized
         ? ThemeState(
-            themeMode: settingsService.themeMode,
+            themeMode: ThemeMode.light,
             customThemes: settingsService.customThemes,
             activeCustomThemeId: settingsService.activeCustomThemeId,
             appFontFamily: settingsService.appFontFamily,
@@ -237,15 +237,21 @@ class ThemeController extends Notifier<ThemeState> {
   void _broadcastThemeConfig() {}
 
   /// 设置主题模式
+  ///
+  /// 应用只保留浅色模式，非浅色的输入一律忽略，避免任何路径把界面切到深色。
   Future<void> setThemeMode(ThemeMode mode) async {
-    if (state.themeMode == mode) {
+    if (mode != ThemeMode.light) {
+      debugPrint('已移除深色模式，忽略主题模式设置: $mode');
+      return;
+    }
+    if (state.themeMode == ThemeMode.light) {
       debugPrint('主题模式未变化，跳过设置');
       return;
     }
-    state = state.copyWithState(themeMode: mode);
+    state = state.copyWithState(themeMode: ThemeMode.light);
     // 保存到设置服务（会自动持久化到配置文件）
-    await SettingsService.instance.updateThemeMode(mode);
-    debugPrint('主题模式已设置为: $mode');
+    await SettingsService.instance.updateThemeMode(ThemeMode.light);
+    debugPrint('主题模式已固定为浅色');
   }
 
   /// 设置应用界面字体
@@ -318,22 +324,11 @@ class ThemeController extends Notifier<ThemeState> {
 
   /// 从主窗口接收主题变化（子窗口调用）
   ///
-  /// [themeModeName] 主题模式名称（light / dark / system）
+  /// [themeModeName] 主题模式名称（已不再区分明暗，统一保持浅色）
   void updateThemeFromMain(String themeModeName) {
-    ThemeMode newMode;
-    switch (themeModeName) {
-      case 'light':
-        newMode = ThemeMode.light;
-        break;
-      case 'dark':
-        newMode = ThemeMode.dark;
-        break;
-      default:
-        newMode = ThemeMode.system;
-    }
-    if (state.themeMode != newMode) {
-      state = state.copyWithState(themeMode: newMode);
-      debugPrint('从主窗口更新主题: $newMode');
+    if (state.themeMode != ThemeMode.light) {
+      state = state.copyWithState(themeMode: ThemeMode.light);
+      debugPrint('从主窗口更新主题: 浅色');
     }
   }
 
@@ -377,24 +372,11 @@ class ThemeController extends Notifier<ThemeState> {
     }
   }
 
-  /// 切换主题模式（亮色 <-> 暗色）
+  /// 切换主题模式
   ///
-  /// 如果当前是跟随系统，则切换到亮色模式
+  /// 应用只保留浅色模式，明暗切换入口已移除，调用时保持浅色。
   Future<void> toggleTheme() async {
-    ThemeMode newMode;
-    switch (state.themeMode) {
-      case ThemeMode.light:
-        newMode = ThemeMode.dark;
-        break;
-      case ThemeMode.dark:
-        newMode = ThemeMode.light;
-        break;
-      case ThemeMode.system:
-        // 如果当前是跟随系统，默认切换到亮色模式
-        newMode = ThemeMode.light;
-        break;
-    }
-    await setThemeMode(newMode);
+    await setThemeMode(ThemeMode.light);
   }
 }
 

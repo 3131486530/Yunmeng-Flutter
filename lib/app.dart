@@ -95,8 +95,8 @@ class _MyWriterAppState extends ConsumerState<MyWriterApp> {
             locale: const Locale('zh', 'CN'),
             title: GlobalConstants.appTitle,
             theme: themeProvider.lightTheme,
-            darkTheme: themeProvider.darkTheme,
-            themeMode: themeProvider.themeMode,
+            // 应用只提供浅色模式，不再声明深色主题
+            themeMode: ThemeMode.light,
             // 全局无动画：主题切换直接生效，不做颜色渐变过渡
             themeAnimationDuration: Duration.zero,
             debugShowCheckedModeBanner: false,

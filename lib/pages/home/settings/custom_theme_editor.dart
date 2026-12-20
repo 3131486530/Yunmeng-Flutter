@@ -115,8 +115,8 @@ Future<void> showCustomThemeEditor({
 
 /// 关键色编辑对话框内容
 ///
-/// 通过浅色/深色基底切换分别编辑两套关键色，逐项点击即可调色，
-/// 未调整的关键色自动继承所选基底。
+/// 应用只保留浅色模式，关键色统一按浅色基底编辑，逐项点击即可调色，
+/// 未调整的关键色自动继承浅色基底。
 class _CustomThemeEditorContent extends StatefulWidget {
   /// 待编辑的主题
   final CustomTheme theme;
@@ -134,8 +134,8 @@ class _CustomThemeEditorContentState extends State<_CustomThemeEditorContent> {
   /// 正在编辑的主题（含用户已做的修改）
   late CustomTheme _theme;
 
-  /// 当前正在编辑的关键色所属基底
-  Brightness _brightness = Brightness.light;
+  /// 当前正在编辑的关键色所属基底（应用只保留浅色模式，固定为亮色）
+  static const Brightness _brightness = Brightness.light;
 
   @override
   void initState() {
@@ -186,27 +186,9 @@ class _CustomThemeEditorContentState extends State<_CustomThemeEditorContent> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 基底切换：亮/暗两套关键色分别编辑，标签附带各自的已调整数量
-          SegmentedControl(
-            labels: [
-              _countOf(_theme.light) > 0
-                  ? '浅色 · ${_countOf(_theme.light)}'
-                  : '浅色基底',
-              _countOf(_theme.dark) > 0
-                  ? '深色 · ${_countOf(_theme.dark)}'
-                  : '深色基底',
-            ],
-            selectedIndex: _brightness == Brightness.dark ? 1 : 0,
-            onChanged: (index) {
-              setState(() {
-                _brightness = index == 1 ? Brightness.dark : Brightness.light;
-              });
-            },
-          ),
-          const SizedBox(height: 12),
           // 实时预览：使用当前基底下实际生效的关键色渲染一块示意区域
           _ThemePreviewBar(
-            baseLabel: _brightness == Brightness.dark ? '深色基底预览' : '浅色基底预览',
+            baseLabel: '配色预览',
             background: _effectiveColor((colors) => colors.background, (palette) => palette.scaffoldBackground),
             surface: _effectiveColor((colors) => colors.surface, (palette) => palette.surface),
             primary: _effectiveColor((colors) => colors.primary, (palette) => palette.primary),

@@ -9,7 +9,7 @@ import 'package:yunmeng/core/models/text_replacement_rule.dart';
 /// 该类定义了应用的所有设置项，使用 JSON 序列化/反序列化来支持配置文件的读写
 class AppSettings {
   // ================= 主题设置 =================
-  /// 主题模式：light（亮色）、dark（暗色）、system（跟随系统）
+  /// 主题模式：应用仅支持 light（浅色），dark/system 为历史值，读取时归一为 light
   final String themeMode;
 
   /// 暗色模式下是否让封面变暗
@@ -506,7 +506,7 @@ class AppSettings {
 
   // ================= 构造函数 =================
   const AppSettings({
-    this.themeMode = 'system',
+    this.themeMode = 'light',
     // 暗色模式下封面变暗
     this.dimCoverInDarkMode = false,
     // 自定义主题
@@ -1646,15 +1646,16 @@ class AppSettings {
   }
 
   /// 将字符串转换为 ThemeMode
+  ///
+  /// 应用已去掉深色模式，历史配置里的 dark / system 一律读取为浅色。
   static ThemeMode stringToThemeMode(String mode) {
     switch (mode) {
       case 'light':
         return ThemeMode.light;
       case 'dark':
-        return ThemeMode.dark;
       case 'system':
       default:
-        return ThemeMode.system;
+        return ThemeMode.light;
     }
   }
 
