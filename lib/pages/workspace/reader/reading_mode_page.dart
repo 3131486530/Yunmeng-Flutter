@@ -535,7 +535,33 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                         Positioned.fill(
                           child: _loading
                               ? const Center(child: CircularProgressIndicator())
-                              : _buildPages(context),
+                              : Stack(
+                                  children: <Widget>[
+                                    Positioned.fill(child: _buildPages(context)),
+                                    // 抓取失败或章节本身为空时正文区一片空白，
+                                    // 读者分不清是在加载还是这章真没内容
+                                    if (_contentEmpty)
+                                      Positioned.fill(
+                                        child: IgnorePointer(
+                                          child: Center(
+                                            child: Text(
+                                              '本章暂无正文',
+                                              style: TextStyle(
+                                                fontFamily:
+                                                    SettingsService
+                                                        .instance
+                                                        .fontFamily,
+                                                fontSize: 14,
+                                                color: ColorUtils.getFontColorForTheme(
+                                                  context,
+                                                ).withValues(alpha: 0.5),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
                         ),
                         // 页码固定在页面右侧的底部不可见区域内，正文不越过该区域，页码不参与点击
                         // 听书控制条占据同一块底部区域时页码改由控制条显示，避免被盖住
@@ -1017,10 +1043,29 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// 记段落而不是页码，改字号或换行高重新分页后仍能落回同一段。
   void _savePosition() {
     if (!widget.restoreProgress) return;
+    if (_pages.isEmpty) return;
+    final String value = '$_chapterIndex|${_firstParagraphOfPage(_pageIndex)}';
     final SharedPreferences? prefs = _prefs;
-    if (prefs == null || _pages.isEmpty) return;
-    final int paragraph = _firstParagraphOfPage(_pageIndex);
-    prefs.setString(_positionKey, '$_chapterIndex|$paragraph');
+    if (prefs != null) {
+      prefs.setString(_positionKey, value);
+      return;
+    }
+    // 续读是异步读的，刚进阅读页就换章时偏好实例可能还没拿到，
+    // 这时补一次异步获取再写，别把这一次位置直接丢掉
+    _writePositionLazily(value);
+  }
+
+  /// 偏好实例还没拿到时补写一次阅读位置
+  ///
+  /// 位置只是便利信息，读写异常一律吞掉，不影响正常阅读。
+  Future<void> _writePositionLazily(String value) async {
+    try {
+      final SharedPreferences loaded = await SharedPreferences.getInstance();
+      _prefs = loaded;
+      await loaded.setString(_positionKey, value);
+    } catch (_) {
+      // 写不进去就当没存过，下次从章首开始
+    }
   }
 
   /// 页码与全书进度：本章页序 + 按章节等权估算的全书百分比
@@ -1034,6 +1079,15 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     final double overall = ((_chapterIndex + inChapter) / chapterCount)
         .clamp(0.0, 1.0);
     return '${_pageIndex + 1}/$total · ${(overall * 100).round()}%';
+  }
+
+  /// 当前章正文是否为空
+  ///
+  /// 抓取失败时 [loadContent] 会兜底返回空串，正文区只剩页码，
+  /// 需要给一句说明；加载中不算空，避免闪一下提示。
+  bool get _contentEmpty {
+    final String? content = _content;
+    return !_loading && content != null && content.trim().isEmpty;
   }
 
   /// 重新分页（仅在章节、尺寸或排版设置变化时执行）
@@ -1132,6 +1186,9 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       if (!mounted) return;
       // 落位这一帧之后再清锚点：中途若因尺寸/关键词变化再次分页，还能重新对位
       if (_pendingRevealParagraph == reveal) _pendingRevealParagraph = null;
+      // 分页落位后补存一次位置：换章（目录跳转、听书续章、翻到章末）后页码常
+      // 直接停在 0，PageView 的 onPageChanged 不会触发，续读点会留在上一章
+      _savePosition();
       if (!_pageController.hasClients) return;
       if (_pageController.page?.round() != target) {
         _pageController.jumpToPage(target);
@@ -1538,6 +1595,12 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       );
     }
 
+    // 只读章节（在线小说正文、只读预览）没有写回函数，改完只会提示
+    // 「段落已修改」而正文并没有落盘，退出就丢，所以干脆不给编辑入口
+    final bool editable = _chapterIndex >= 0 &&
+        _chapterIndex < widget.chapters.length &&
+        widget.chapters[_chapterIndex].saveContent != null;
+
     return Positioned(
       left: left,
       top: top,
@@ -1551,16 +1614,18 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
           height: barHeight,
           child: Row(
             children: <Widget>[
-              action(
-                icon: Icons.edit_outlined,
-                label: '编辑',
-                onTap: _editSelectedParagraph,
-              ),
-              SizedBox(
-                width: 0.5,
-                height: 22,
-                child: ColoredBox(color: color.withValues(alpha: 0.2)),
-              ),
+              if (editable) ...<Widget>[
+                action(
+                  icon: Icons.edit_outlined,
+                  label: '编辑',
+                  onTap: _editSelectedParagraph,
+                ),
+                SizedBox(
+                  width: 0.5,
+                  height: 22,
+                  child: ColoredBox(color: color.withValues(alpha: 0.2)),
+                ),
+              ],
               action(
                 icon: Icons.copy_rounded,
                 label: '复制',
@@ -1965,12 +2030,43 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       context,
     );
     final Color color = ColorUtils.getFontColorForTheme(context);
+    // 打开目录直接落到当前章：长篇几百话，每次都从第一话开始往下滚太费劲。
+    // 章节条目不固定高（章名过长会换行），这里用与条目一致的字体逐条量文本
+    // 高度累加成偏移；量偏了也只是初始位置差一点，照样能手动滚。
+    final ScrollController catalogController = ScrollController();
+    final double catalogOffset = _catalogOffsetFor(
+      _chapterIndex,
+      MediaQuery.sizeOf(context).width,
+    );
+    // 面板首帧后才拿得到滚动位置，落到当前章要在那一帧之后
+    void positionToCurrentChapter() {
+      if (!catalogController.hasClients) return;
+      final double max = catalogController.position.maxScrollExtent;
+      catalogController.jumpTo(catalogOffset.clamp(0.0, max));
+    }
+
+    bool catalogPositioned = false;
     showModalBottomSheet<void>(
       sheetAnimationStyle: AnimationStyle.noAnimation,
       context: context,
       backgroundColor: background,
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
+        if (!catalogPositioned) {
+          catalogPositioned = true;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            if (catalogController.hasClients) {
+              positionToCurrentChapter();
+              return;
+            }
+            // 列表还没挂载（极端布局时序）时再多等一帧，别让定位落空
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              positionToCurrentChapter();
+            });
+          });
+        }
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(
@@ -1987,7 +2083,7 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                   child: Row(
                     children: <Widget>[
                       Text(
-                        '目录 · 共 ${widget.chapters.length} 章',
+                        '目录 · 第 ${_chapterIndex + 1}/${widget.chapters.length} 章',
                         style: TextStyle(
                           fontFamily: SettingsService.instance.fontFamily,
                           fontSize: 17,
@@ -2001,6 +2097,7 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                 const Divider(height: 1),
                 Flexible(
                   child: ListView.builder(
+                    controller: catalogController,
                     itemCount: widget.chapters.length,
                     itemBuilder: (BuildContext context, int index) {
                       final bool current = index == _chapterIndex;
@@ -2046,7 +2143,42 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
           ),
         );
       },
-    );
+    ).whenComplete(() {
+      // 面板关闭动画收尾时列表可能还在读滚动位置，下一帧再释放控制器
+      Future<void>.delayed(
+        const Duration(milliseconds: 16),
+        catalogController.dispose,
+      );
+    });
+  }
+
+  /// 估算目录中第 [index] 章之前的条目总高度
+  ///
+  /// 条目高度随章名换行数变化，用与条目一致的字体、行高逐条量文本高度，
+  /// 加上上下各 14 的竖直内边距累加。只用于打开目录时的初始滚动位置。
+  double _catalogOffsetFor(int index, double width) {
+    if (index <= 0) return 0;
+    final double textWidth = math.max(40.0, width - 32);
+    final String fontFamily = SettingsService.instance.fontFamily;
+    double offset = 0;
+    final int end = math.min(index, widget.chapters.length);
+    for (int i = 0; i < end; i++) {
+      final TextPainter painter = TextPainter(
+        text: TextSpan(
+          text: _resolveChapterTitle(i),
+          style: TextStyle(
+            height: 1.4,
+            fontFamily: fontFamily,
+            fontSize: 15.5,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        textScaler: TextScaler.noScaling,
+      )..layout(maxWidth: textWidth);
+      offset += painter.height + 28;
+      painter.dispose();
+    }
+    return offset;
   }
 
   /// 跳转到本章指定页
