@@ -247,7 +247,7 @@ class _StatsPageState extends ConsumerState<StatsPage>
       margin: EdgeInsets.zero,
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -270,7 +270,7 @@ class _StatsPageState extends ConsumerState<StatsPage>
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             if (_dayViewIndex == 0)
               WritingCalendar(
                 embedded: true,

@@ -58,7 +58,7 @@ class WritingCalendar extends StatelessWidget {
   /// 日期格子的高度
   ///
   /// 移动端每列变窄且纵向空间紧张，适当压缩格子高度。
-  static double get _cellHeight => 52;
+  static double get _cellHeight => 44;
 
   @override
   Widget build(BuildContext context) {
@@ -123,7 +123,7 @@ class WritingCalendar extends StatelessWidget {
                     onPressed: onBackToToday,
                     style: TextButton.styleFrom(
                       minimumSize: const Size(0, 28),
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                       visualDensity: VisualDensity.compact,
                     ),
@@ -141,7 +141,7 @@ class WritingCalendar extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
             // 星期表头
             Row(
               children: _weekLabels.map((label) {
@@ -155,21 +155,21 @@ class WritingCalendar extends StatelessWidget {
                 );
               }).toList(),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 4),
             // 日期网格
             ..._buildWeekRows(context, days, statMap, today, monthMaxWords, colorScheme),
             const SizedBox(height: 2),
             Divider(height: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             // 当月汇总：与日历网格形成"明细 + 合计"的闭环
             Row(
               children: [
                 Icon(
                   Icons.edit_calendar_outlined,
-                  size: 14,
+                  size: 12,
                   color: colorScheme.onSurfaceVariant,
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 Expanded(
                   child: Text(
                     '本月 ${WordCountUtils.formatWordCountShort(monthWords, wanThreshold: 100000)} 字'
@@ -206,10 +206,10 @@ class WritingCalendar extends StatelessWidget {
   /// 构建月份切换按钮
   Widget _buildNavButton({required IconData icon, VoidCallback? onPressed}) {
     return IconButton(
-      icon: Icon(icon, size: 20),
+      icon: Icon(icon, size: 18),
       onPressed: onPressed,
       visualDensity: VisualDensity.compact,
-      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+      constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
       padding: EdgeInsets.zero,
     );
   }
@@ -231,7 +231,7 @@ class WritingCalendar extends StatelessWidget {
       final weekDays = days.sublist(i, i + 7);
       rows.add(
         Padding(
-          padding: const EdgeInsets.only(bottom: 4),
+          padding: const EdgeInsets.only(bottom: 2),
           child: Row(
             children: weekDays.map((date) {
               return Expanded(
@@ -317,12 +317,12 @@ class WritingCalendar extends StatelessWidget {
 
     return InkWell(
       onTap: isFuture ? null : () => onDateSelected(date),
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(5),
       child: Container(
         height: _cellHeight,
         decoration: BoxDecoration(
           color: background,
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: BorderRadius.circular(5),
           border: isToday && !isSelected
               ? Border.all(color: colorScheme.primary.withValues(alpha: 0.5), width: 1)
               : null,
@@ -337,7 +337,7 @@ class WritingCalendar extends StatelessWidget {
                 Text(
                   '${date.day}',
                   style: context.bodyMedium?.copyWith(
-                    fontSize: 13,
+                    fontSize: 12,
                     fontWeight: isSelected || isToday ? FontWeight.bold : FontWeight.normal,
                     color: dayColor,
                   ),
@@ -357,15 +357,15 @@ class WritingCalendar extends StatelessWidget {
             const SizedBox(height: 2),
             // 今天和过去都显示字数（哪怕为0）；未来留出等高占位，保证各行号数纵向对齐
             if (isFuture)
-              const SizedBox(height: 14)
+              const SizedBox(height: 12)
             else
               Text(
                 hasData
                     ? WordCountUtils.formatWordCountShort(wordCount, wanThreshold: 100000)
                     : '0',
                 style: context.labelSmall?.copyWith(
-                  fontSize: 10,
-                  height: 1.2,
+                  fontSize: 9,
+                  height: 1.15,
                   fontWeight: hasData ? FontWeight.w600 : FontWeight.normal,
                   color: wordColor,
                 ),
