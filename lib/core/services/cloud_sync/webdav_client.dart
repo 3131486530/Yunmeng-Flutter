@@ -103,6 +103,25 @@ class WebDavClient implements RemoteStorage {
       '<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/>'
       '<d:getcontentlength/><d:getlastmodified/><d:getetag/></d:prop></d:propfind>';
 
+  @override
+  void Function(int transferred, int total, bool uploading)? onTransferProgress;
+
+  /// 上次上报字节进度的时间
+  DateTime _lastProgressAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// 上报当前文件的传输进度（节流到 200ms 一次）
+  ///
+  /// dio 每收完一块都会回调一次，直接刷界面会让列表频繁重建；
+  /// 起点与终点不参与节流，保证每个文件都能看到开始与完成
+  void _reportProgress(int transferred, int total, bool uploading) {
+    final listener = onTransferProgress;
+    if (listener == null || total <= 0) return;
+    final now = DateTime.now();
+    final isEdge = transferred <= 0 || transferred >= total;
+    if (!isEdge && now.difference(_lastProgressAt).inMilliseconds < 200) return;
+    _lastProgressAt = now;
+    listener(transferred, total, uploading);
+  }
   // ================= 构造与属性 =================
 
   WebDavClient({
@@ -774,6 +793,7 @@ class WebDavClient implements RemoteStorage {
       // 复用同一个流会让重试变成空上传，服务端上的文件被截断为 0 字节
       dataBuilder: () => file.openRead(),
       optionsHandler: (options) => options.headers?['content-length'] = length,
+      trackProgress: true,
     );
   }
 
@@ -816,6 +836,7 @@ class WebDavClient implements RemoteStorage {
       'PUT',
       path,
       data: bytes,
+      trackProgress: true,
     );
   }
 
@@ -826,6 +847,7 @@ class WebDavClient implements RemoteStorage {
       'GET',
       remotePath,
       optionsHandler: (options) => options.responseType = ResponseType.bytes,
+      trackProgress: true,
     );
 
     // 重定向由底层 HTTP 客户端自动跟随；此处仍收到 3xx 时说明重定向未被处理，
@@ -1011,6 +1033,7 @@ class WebDavClient implements RemoteStorage {
             };
           }
         },
+        onReceiveProgress: (done, total) => _reportProgress(received + done, received + total, false),
       );
 
       final status = response.statusCode ?? 0;
@@ -1234,6 +1257,7 @@ class WebDavClient implements RemoteStorage {
     dynamic data,
     dynamic Function()? dataBuilder,
     void Function(Options options)? optionsHandler,
+    bool trackProgress = false,
   }) {
     return _withRetry(() async {
       final response = await _client.rawRequest<dynamic>(
@@ -1242,6 +1266,8 @@ class WebDavClient implements RemoteStorage {
         // 请求体可能是一次性流，每次尝试都由 dataBuilder 重新生成
         data: dataBuilder != null ? dataBuilder() : data,
         optionsHandler: optionsHandler,
+        onSendProgress: trackProgress ? (sent, total) => _reportProgress(sent, total, true) : null,
+        onReceiveProgress: trackProgress ? (received, total) => _reportProgress(received, total, false) : null,
       );
 
       final status = response.statusCode;

@@ -104,6 +104,8 @@ class WebDavTransport {
     String path, {
     dynamic data,
     void Function(Options options)? optionsHandler,
+    ProgressCallback? onSendProgress,
+    ProgressCallback? onReceiveProgress,
   }) async {
     final options = Options(
       method: method.toUpperCase(),
@@ -112,7 +114,12 @@ class WebDavTransport {
       headers: <String, dynamic>{},
     );
     optionsHandler?.call(options);
-    return _dio.request<dynamic>(_resolve(path), options: options);
+    return _dio.request<dynamic>(_resolve(path),
+      onSendProgress: onSendProgress,
+      options: options,
+      onReceiveProgress: onReceiveProgress,
+      data: data,
+    );
   }
 
   /// 拼接请求地址：逐段编码，中文与空格能正确转义，

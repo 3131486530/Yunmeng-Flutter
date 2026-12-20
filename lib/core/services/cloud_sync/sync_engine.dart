@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:yunmeng/core/data/drift_store.dart';
 import 'package:yunmeng/core/services/cloud_sync/metadata_sync.dart';
 import 'package:yunmeng/core/services/cloud_sync/remote_storage.dart';
+import 'package:yunmeng/core/services/cloud_sync/sync_error_text.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_models.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_planner.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_state_store.dart';
@@ -505,7 +506,7 @@ class SyncEngine {
         key: item.key,
         action: item.action,
         success: false,
-        message: e.toString(),
+        message: describeSyncError(e),
         rateLimited: isRemoteRateLimitError(e),
       );
     }

@@ -1159,9 +1159,32 @@ class CloudSyncService with WidgetsBindingObserver {
     _scheduler.notifyLocalChange();
   }
 
-  /// 上报同步进度
+/// 上报同步进度
+  ///
+  /// 换到下一个文件时清掉上一文件的字节进度，否则新文件的进度条
+  /// 会从上一个文件的末尾接着涨，看起来像卡住了
   void _onSyncProgress(int done, int total) {
-    _syncProgress = SyncProgress(done: done, total: total);
+    final previous = _syncProgress;
+    final sameFile = previous != null && previous.done == done;
+    _syncProgress = SyncProgress(
+      done: done,
+      total: total,
+      transferredBytes: sameFile ? previous.transferredBytes : 0,
+      totalBytes: sameFile ? previous.totalBytes : 0,
+    );
+    _notify();
+  }
+
+  /// 上报当前文件的字节级传输进度
+  void _onTransferProgress(int transferred, int total, bool _) {
+    final current = _syncProgress;
+    if (current == null) return;
+    _syncProgress = SyncProgress(
+      done: current.done,
+      total: current.total,
+      transferredBytes: transferred,
+      totalBytes: total,
+    );
     _notify();
   }
 
@@ -1277,6 +1300,7 @@ class CloudSyncService with WidgetsBindingObserver {
     final config = _config.connectionConfig;
     _storage?.dispose();
     _storage = _createClient(config);
+    _storage?.onTransferProgress = _onTransferProgress;
     _engine = SyncEngine(
       storage: _storage!,
       stateStore: _stateStore,

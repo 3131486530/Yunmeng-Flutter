@@ -541,12 +541,19 @@ class _SyncStatusSectionState extends ConsumerState<SyncStatusSection> {
       stage = '正在比对本地与云端的文件差异 · 已用时 $elapsed';
     } else if (progress.total == 0) {
       stage = '两端内容一致，正在收尾 · 已用时 $elapsed';
-    } else if (progress.done == 0) {
+    } else if (progress.done == 0 && !progress.hasByteProgress) {
       stage = '准备传输 ${progress.total} 个文件 · 已用时 $elapsed';
     } else {
       final remain = progress.total - progress.done;
-      stage =
-          '已处理 ${progress.done} / ${progress.total} 个文件 · 剩余 $remain 个 · 已用时 $elapsed';
+      final head = progress.done == 0
+          ? '正在传输第 1 个文件 · 共 ${progress.total} 个'
+          : '已处理 ${progress.done} / ${progress.total} 个文件 · 剩余 $remain 个';
+      // 只有能拿到文件总大小时才展示字节进度，小文件不必跳字
+      final bytes = progress.hasByteProgress
+          ? ' · 当前文件 ${_formatBytes(progress.transferredBytes)}'
+              ' / ${_formatBytes(progress.totalBytes)}'
+          : '';
+      stage = '$head · 已用时 $elapsed$bytes';
     }
 
     // 传输长时间停在同一格：补一句说明，让用户知道不是没有响应
@@ -564,10 +571,14 @@ class _SyncStatusSectionState extends ConsumerState<SyncStatusSection> {
       icon: Icons.sync_outlined,
       title: '正在同步',
       subtitle: '$stage$stalledHint',
-      trailing: const SizedBox(
+      trailing: SizedBox(
         width: 18,
         height: 18,
-        child: CircularProgressIndicator(strokeWidth: 2),
+        // 能拿到当前文件大小时显示确定进度，拿不到就保持转圈，避免误判为卡死
+        child: CircularProgressIndicator(
+          strokeWidth: 2,
+          value: progress?.fraction,
+        ),
       ),
     );
   }
@@ -793,6 +804,17 @@ class _SyncStatusSectionState extends ConsumerState<SyncStatusSection> {
     return rest == 0 ? '$minutes 分钟' : '$minutes 分 $rest 秒';
   }
 
+/// 把字节数格式化成便于阅读的写法
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+  }
   /// 格式化冷却剩余时长的显示文本
   ///
   /// 不足一分钟按秒展示，更长的按分钟向上取整，

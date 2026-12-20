@@ -611,7 +611,25 @@ class SyncProgress {
   /// 需要处理的文件总数
   final int total;
 
-  const SyncProgress({required this.done, required this.total});
+  /// 当前文件已传输的字节数，尚未开始传输时为 0
+  final int transferredBytes;
+
+  /// 当前文件的总字节数，未知时为 0（例如目录级操作）
+  final int totalBytes;
+
+  const SyncProgress({
+    required this.done,
+    required this.total,
+    this.transferredBytes = 0,
+    this.totalBytes = 0,
+  });
+
+  /// 是否有可展示的字节级进度
+  bool get hasByteProgress => totalBytes > 0;
+
+  /// 当前文件的完成比例，无法判断时为 null
+  double? get fraction =>
+      hasByteProgress ? transferredBytes / totalBytes : null;
 }
 
 /// 一次同步的触发来源
