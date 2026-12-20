@@ -140,6 +140,7 @@ class SpeedDurationCard extends StatelessWidget {
                 points: points,
                 lineColor:
                     tabIndex == 0 ? colorScheme.primary : colorScheme.tertiary,
+                unit: tabIndex == 0 ? '字/时' : '分钟',
                 valueLabel: tabIndex == 0 ? '速度' : '时长',
                 valueFormatter: _formatAxis,
                 tooltipValueFormatter: _formatTooltip,

@@ -124,18 +124,18 @@ class StatsBarChart extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: _buildHalfBars(maxAbs, positive: true)),
+        Expanded(child: _buildHalfBars(context, maxAbs, positive: true)),
         Container(
           height: 1,
           color: colorScheme.outlineVariant.withValues(alpha: 0.6),
         ),
-        Expanded(child: _buildHalfBars(maxAbs, positive: false)),
+        Expanded(child: _buildHalfBars(context, maxAbs, positive: false)),
       ],
     );
   }
 
   /// 构建零轴一侧的柱子
-  Widget _buildHalfBars(int maxAbs, {required bool positive}) {
+  Widget _buildHalfBars(BuildContext context, int maxAbs, {required bool positive}) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
