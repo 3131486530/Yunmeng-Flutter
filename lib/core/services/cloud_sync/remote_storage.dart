@@ -89,6 +89,13 @@ class CloudConnectionConfig {
 /// - [listFilesRecursive] 返回的逻辑键相对于 [remoteDir]，且跳过内部目录与临时文件
 /// - 删除文件在目标不存在时视为成功，便于重试
 abstract class RemoteStorage {
+  /// 传输进度监听
+  ///
+  /// 上传或下载过程中回调（已传输字节, 总字节, 是否上传），
+  /// 只描述「当前这一个文件」的细粒度进度，文件级计数由同步引擎另行上报。
+  /// 实现方内部已做时间节流，上层不必再自行限制频率
+  void Function(int transferred, int total, bool uploading)? onTransferProgress;
+
   /// 远端同步根目录（已规范化，无首尾斜杠）
   String get remoteDir;
 
