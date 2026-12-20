@@ -35,8 +35,8 @@ class CustomThemeSection extends ConsumerWidget {
               Expanded(
                 child: Text(
                   customThemes.isEmpty
-                      ? '配色方案'
-                      : '配色方案 · 自定义 ${customThemes.length}',
+                      ? '配色方案 · 内置 ${BuiltinThemes.all.length + 1}'
+                      : '配色方案 · 内置 ${BuiltinThemes.all.length + 1} · 自定义 ${customThemes.length}',
                   style: context.titleSmall?.copyWith(
                     fontWeight: FontWeight.w600,
                   ),
@@ -65,7 +65,9 @@ class CustomThemeSection extends ConsumerWidget {
               name: '默认配色',
               previewColors: [
                 ThemePalette.light.primary,
-                ThemePalette.dark.primary,
+                ThemePalette.light.secondary,
+                ThemePalette.light.surface,
+                ThemePalette.light.onSurface,
               ],
               selected: themeProvider.activeCustomThemeId == null,
               onTap: () => themeProvider.setActiveCustomTheme(null),
@@ -108,18 +110,20 @@ class CustomThemeSection extends ConsumerWidget {
     );
   }
 
-  /// 计算主题浅色/深色两套主色预览
+  /// 计算配色格要展示的四色：主色、强调色、背景色与文字色
   ///
-  /// 某套未覆盖主色时回退到对应亮度基底的内置主色
+  /// 应用只使用浅色模式，因此取主题浅色那一套关键色；
+  /// 某个关键色未覆盖时回退到内置浅色调色板的对应颜色。
   List<Color> _previewColors(CustomTheme theme) {
-    Color resolve(KeyColors colors, ThemePalette palette) {
-      final hex = colors.primary;
-      return hex != null ? ColorUtils.parseHex(hex) : palette.primary;
-    }
+    Color resolve(String? hex, Color fallback) =>
+        hex != null ? ColorUtils.parseHex(hex) : fallback;
 
+    const palette = ThemePalette.light;
     return [
-      resolve(theme.light, ThemePalette.light),
-      resolve(theme.dark, ThemePalette.dark),
+      resolve(theme.light.primary, palette.primary),
+      resolve(theme.light.accent, palette.secondary),
+      resolve(theme.light.background, palette.surface),
+      resolve(theme.light.text, palette.onSurface),
     ];
   }
 
@@ -340,13 +344,14 @@ class CustomThemeSection extends ConsumerWidget {
 
 /// 配色方案中的一个格子
 ///
-/// 上方色块左半示意浅色主色、右半示意深色主色，下方为配色名称；
-/// 选中时描边高亮并在左上角显示勾选标记，可操作的格子在右上角叠加菜单按钮。
+/// 上方是 2×2 色卡：主色、强调色、背景色与文字色各占一格，
+/// 下方是配色名称；选中时描边高亮并在色卡左上角显示勾选，
+/// 可操作的格子在色卡右上角叠加菜单按钮。
 class _ThemeEntry extends StatelessWidget {
   /// 配色名称
   final String name;
 
-  /// 主色预览色，第 1 项为浅色主色、第 2 项为深色主色
+  /// 色卡颜色，依次为主色、强调色、背景色、文字色，缺失项回退到界面当前配色
   final List<Color> previewColors;
 
   /// 是否为当前激活项
@@ -370,15 +375,17 @@ class _ThemeEntry extends StatelessWidget {
     this.isCustom = false,
   });
 
+  /// 取第 [index] 个色卡颜色，越界时回退到 [fallback]
+  Color _colorAt(int index, Color fallback) =>
+      index < previewColors.length ? previewColors[index] : fallback;
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final Color lightColor = previewColors.isNotEmpty
-        ? previewColors.first
-        : colorScheme.primary;
-    final Color darkColor = previewColors.length > 1
-        ? previewColors.last
-        : lightColor;
+    final Color primary = _colorAt(0, colorScheme.primary);
+    final Color accent = _colorAt(1, colorScheme.secondary);
+    final Color background = _colorAt(2, colorScheme.surface);
+    final Color foreground = _colorAt(3, colorScheme.onSurface);
 
     return Material(
       color: Colors.transparent,
@@ -402,28 +409,47 @@ class _ThemeEntry extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // 色块预览与角标
+              // 色卡与角标
               Expanded(
                 child: Stack(
                   children: [
                     Positioned.fill(
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(7, 7, 7, 2),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(8),
-                          child: Row(
+                        child: Container(
+                          clipBehavior: Clip.antiAlias,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: colorScheme.outlineVariant
+                                  .withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               Expanded(
-                                child: ColoredBox(
-                                  color: lightColor,
-                                  child: const SizedBox.expand(),
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(child: ColoredBox(color: primary)),
+                                    Expanded(child: ColoredBox(color: accent)),
+                                  ],
                                 ),
                               ),
                               Expanded(
-                                child: ColoredBox(
-                                  color: darkColor,
-                                  child: const SizedBox.expand(),
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      child: ColoredBox(color: background),
+                                    ),
+                                    Expanded(
+                                      child: ColoredBox(color: foreground),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ],
@@ -431,7 +457,7 @@ class _ThemeEntry extends StatelessWidget {
                         ),
                       ),
                     ),
-                    // 选中标记：左上角小圆勾
+                    // 选中标记：色卡左上角小圆勾
                     if (selected)
                       Positioned(
                         left: 11,
@@ -449,7 +475,7 @@ class _ThemeEntry extends StatelessWidget {
                           ),
                         ),
                       ),
-                    // 操作菜单：右上角小按钮
+                    // 操作菜单：色卡右上角小按钮
                     if (trailing != null)
                       Positioned(
                         right: 2,
@@ -463,8 +489,9 @@ class _ThemeEntry extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.fromLTRB(8, 2, 8, 7),
                 child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Expanded(
+                    Flexible(
                       child: Text(
                         name,
                         maxLines: 1,

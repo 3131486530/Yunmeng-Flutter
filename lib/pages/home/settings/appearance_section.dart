@@ -31,7 +31,7 @@ class AppearanceSection extends ConsumerWidget {
         _buildThemeTile(context, themeProvider),
         // 界面字体：无法枚举系统字体，改为弹窗选择字体文件
         _buildAppFontTile(context, themeProvider),
-        _buildAppFontSizeTile(context, themeProvider),
+        _buildAppFontSizeTile(themeProvider),
         const _UiFontColorTile(),
         _buildResetAppearanceTile(context),
       ],
@@ -241,17 +241,11 @@ class AppearanceSection extends ConsumerWidget {
     return '$closest';
   }
 
-  /// 界面字号的一键档位（百分比）
-  ///
-  /// 下拉框适合精确取值，但每次调字号都要展开菜单；这里给出四个常用档位，
-  /// 一键切换，常用场景下少两步操作。
-  static const List<int> _fontPresetPercents = [80, 100, 120, 150];
-
   /// 构建应用界面字号选择项
   ///
   /// 以数字（百分比）形式提供字号选项，数字越大界面文字越大；
-  /// 标题下方给出常用档位的快捷按钮，与下拉框共用同一份配置。
-  Widget _buildAppFontSizeTile(BuildContext context, ThemeHandle themeProvider) {
+  /// 该设置只保留下拉框一个入口，避免同一配置出现多种写入路径。
+  Widget _buildAppFontSizeTile(ThemeHandle themeProvider) {
     final items = _fontScalePercents
         .map((percent) => DropdownItem(displayText: '$percent%', value: '$percent'))
         .toList();
@@ -262,59 +256,15 @@ class AppearanceSection extends ConsumerWidget {
       icon: Icons.format_size,
       title: '界面字号',
       subtitle: '当前 $currentPercent%，编辑器字体不受影响',
-      trailingBelow: true,
-      trailing: Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          CustomDropdown(
-            width: 90,
-            value: _fontScaleToOption(themeProvider.appFontScale),
-            items: items,
-            onChanged: (value) {
-              final int? percent = int.tryParse(value);
-              if (percent == null) return;
-              themeProvider.setAppFontScale(percent / 100);
-            },
-          ),
-          for (final int percent in _fontPresetPercents)
-            _buildScalePresetButton(context, themeProvider, percent, currentPercent),
-        ],
-      ),
-    );
-  }
-
-  /// 字号的快捷档位按钮
-  ///
-  /// 当前档位以主色高亮并禁用点击，避免重复写入同一配置。
-  Widget _buildScalePresetButton(
-    BuildContext context,
-    ThemeHandle themeProvider,
-    int percent,
-    int currentPercent,
-  ) {
-    final ColorScheme scheme = Theme.of(context).colorScheme;
-    final bool selected = currentPercent == percent;
-
-    return Material(
-      color: selected
-          ? scheme.primary.withValues(alpha: 0.14)
-          : scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-      borderRadius: BorderRadius.circular(10),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: selected ? null : () => themeProvider.setAppFontScale(percent / 100),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-          child: Text(
-            '$percent%',
-            style: context.bodySmall?.copyWith(
-              color: selected ? scheme.primary : scheme.onSurfaceVariant,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-            ),
-          ),
-        ),
+      trailing: CustomDropdown(
+        width: 90,
+        value: _fontScaleToOption(themeProvider.appFontScale),
+        items: items,
+        onChanged: (value) {
+          final int? percent = int.tryParse(value);
+          if (percent == null) return;
+          themeProvider.setAppFontScale(percent / 100);
+        },
       ),
     );
   }
