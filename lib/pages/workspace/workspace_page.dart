@@ -21,9 +21,11 @@ import 'editor/editor_container.dart';
 import 'editor/outline_editor.dart';
 import 'widgets/cloud_sync_status_icon.dart';
 import 'widgets/mobile_workspace_app_bar.dart';
+import 'widgets/mobile_workspace_action_bar.dart';
 import 'widgets/mobile_quick_input_bar.dart';
 import 'widgets/mobile_outline_toolbar.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 工作台页面
 class WorkspacePage extends StatelessWidget {
@@ -388,10 +390,12 @@ class _WorkspaceContentState extends ConsumerState<_WorkspaceContent> with Widge
 
   /// 构建移动端布局：编辑区全屏，目录以浮动卡片弹出，属性面板收纳为右侧抽屉
   Widget _buildMobileLayout(BuildContext context) {
-    final workspaceProvider = ref.watch(workspaceStateProvider).instance;
+    final bool isRightSidebarExpanded = ref.watchWorkspaceSlice(
+      (workspace) => workspace?.isRightSidebarExpanded ?? false,
+    );
     final colorScheme = Theme.of(context).colorScheme;
     // 右侧面板的开合与右抽屉保持同步
-    _scheduleMobileRightPanelCard(workspaceProvider.isRightSidebarExpanded);
+    _scheduleMobileRightPanelCard(isRightSidebarExpanded);
 
     // 横屏且输入法弹出时进入沉浸编辑：顶部操作栏与标签页栏一并收起，
     // 避免两层固定栏与键盘上方的工具栏互相挤压，同时让正文可见区域最大化；
@@ -452,47 +456,11 @@ class _WorkspaceContentState extends ConsumerState<_WorkspaceContent> with Widge
                             alignment: Alignment.topCenter,
                             child: immersiveEditing
                                 ? const SizedBox.shrink()
-                                // 监听专用的历史状态通知器，仅刷新撤销/恢复按钮的禁用态
-                                // 槽位图标依赖的工作台状态由所在 build 的 ref.watch 驱动刷新
-                                : ListenableBuilder(
-                                    listenable: workspaceProvider.editHistoryNotifier,
-                                    builder: (context, _) {
-                                      final chapterTab = workspaceProvider.chapterSlotTab;
-                                      final settingTab = workspaceProvider.settingSlotTab;
-                                      final currentTab = workspaceProvider.currentTab;
-
-                                      return MobileWorkspaceAppBar(
-                                        onBack: _handleBackToShelf,
-                                        onUndo: workspaceProvider.undo,
-                                        onRedo: workspaceProvider.redo,
-                                        canUndo: workspaceProvider.canUndo,
-                                        canRedo: workspaceProvider.canRedo,
-                                        onContents: _openMobileContentsCard,
-                                        isContentsSelected: _isMobileContentsCardOpen,
-                                        // 章节槽位（含章节历史备份预览）
-                                        chapterSlot: chapterTab == null
-                                            ? null
-                                            : (
-                                                title: chapterTab.title,
-                                                isActive: currentTab?.id == chapterTab.id,
-                                                isModified: chapterTab.isModified,
-                                              ),
-                                        // 设定位（含设定项历史备份预览）
-                                        settingSlot: settingTab == null
-                                            ? null
-                                            : (
-                                                title: settingTab.title,
-                                                isActive: currentTab?.id == settingTab.id,
-                                                isModified: settingTab.isModified,
-                                              ),
-                                        onSwitchChapter: chapterTab == null
-                                            ? null
-                                            : () => workspaceProvider.switchToTabById(chapterTab.id),
-                                        onSwitchSetting: settingTab == null
-                                            ? null
-                                            : () => workspaceProvider.switchToTabById(settingTab.id),
-                                      );
-                                    },
+                                // 撤销/恢复与槽位状态由该组件自行订阅，整页不再跟随工作区通知重建
+                                : MobileWorkspaceActionBar(
+                                    onBack: _handleBackToShelf,
+                                    onContents: _openMobileContentsCard,
+                                    isContentsSelected: _isMobileContentsCardOpen,
                                   ),
                           ),
                         ),
