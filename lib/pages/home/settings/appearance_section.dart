@@ -41,7 +41,7 @@ class AppearanceSection extends ConsumerWidget {
   /// 当前外观
   ///
   /// 把自定义颜色、界面字号与界面字体合成一句话作为摘要，
-  /// 并在同一项内直接列出十项可编辑关键色，调整配色不必再进二级面板。
+  /// 十项可编辑关键色收进底部弹窗，列表页只留一行摘要。
   Widget _buildAppearanceBlock(
     BuildContext context,
     ThemeHandle themeProvider,
@@ -58,16 +58,57 @@ class AppearanceSection extends ConsumerWidget {
           '字体 ${_currentAppFontLabel(themeProvider)}',
         ];
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SettingTile(
-              icon: Icons.palette_outlined,
-              title: '当前外观',
-              subtitle: parts.join(' · '),
+        return SettingTile(
+          icon: Icons.palette_outlined,
+          title: '当前外观',
+          subtitle: parts.join(' · '),
+          trailing: const Icon(Icons.chevron_right, size: 20),
+          onTap: () => _showKeyColorSheet(context),
+        );
+      },
+    );
+  }
+
+  /// 底部弹窗：十项可编辑关键色
+  ///
+  /// 十项颜色全部改动即时生效，弹窗内自行滚动，列表页不再被这十行撑高。
+  Future<void> _showKeyColorSheet(BuildContext context) async {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    await showFocusSafeBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.8,
             ),
-            const KeyColorSection(),
-          ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: Icon(
+                    Icons.palette_outlined,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                  title: const Text('界面配色'),
+                  subtitle: const Text('10 项关键色，改动立即生效'),
+                  trailing: IconButton(
+                    tooltip: '关闭',
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                  ),
+                ),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: const KeyColorSection(),
+                  ),
+                ),
+              ],
+            ),
+          ),
         );
       },
     );
