@@ -165,24 +165,13 @@ class _StatsPageState extends ConsumerState<StatsPage>
         ),
         const SizedBox(height: 12),
 
-        // 年度热力图：按月 × 日铺满整年，一眼看出全年节奏与断档月份
+        // 码字热力图：按周为列、星期为行，可横向滑动查看近一年
         WritingHeatmap(
-          year: stats.heatmapYear,
-          heatmapStats: stats.heatmapStats,
+          stats: stats.heatmapStats,
           selectedDate: stats.selectedDate,
           dailyWordGoal: stats.dailyWordGoal,
-          onPreviousYear: () =>
-              ref.read(writingStatsProvider.notifier).changeHeatmapYear(-1),
-          onNextYear: stats.heatmapYear < DateTime.now().year
-              ? () => ref
-                  .read(writingStatsProvider.notifier)
-                  .changeHeatmapYear(1)
-              : null,
-          onBackToThisYear: stats.heatmapYear == DateTime.now().year
-              ? null
-              : () => ref.read(writingStatsProvider.notifier).backToThisYear(),
-          onMonthSelected: (month) =>
-              ref.read(writingStatsProvider.notifier).setCalendarMonth(month),
+          onDateSelected: (date) =>
+              ref.read(writingStatsProvider.notifier).setSelectedDate(date),
         ),
         const SizedBox(height: 20),
 

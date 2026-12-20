@@ -3,82 +3,78 @@ import 'package:yunmeng/core/services/writing_stats_service.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/core/utils/word_count_utils.dart';
 
-/// 码字热力图（按年）
+/// 码字热力图（按周为列、星期为行，可横向滑动）
 ///
-/// 用「月份为行、日期为列」的格子矩阵铺满整年，颜色深浅代表当天字数强弱，
-/// 配合年度汇总行快速看出这一年的码字节奏（哪几个月断了、哪段最密）。
-/// 移动端不采用按周的 53 列排布：那套布局在手机宽度下每格只有 4~5 像素，
-/// 既看不清也点不中；改为 12 行 × 31 列后每格约 8~11 像素，观感明显更好。
+/// 布局参考常见的年度贡献图：7 行代表周一到周日，每一列是一周，
+/// 顶部按月份打标签，配色分四档并用「少 → 多」图例说明。
+/// 与早期版本的区别是只铺最近约 12 个月而不是硬塞整年，
+/// 格子从 8 像素放大到 16 像素，一屏只看 3 个月左右，其余靠横滑查看，
+/// 这样手机上既能看清深浅，也不至于密集到看不出哪天是哪天。
 class WritingHeatmap extends StatelessWidget {
-  /// 展示的年份
-  final int year;
+  /// 每日统计（需覆盖最近 12 个月，服务层已按天补齐空记录）
+  final List<DailyStat> stats;
 
-  /// 该年每日统计（服务层已按天补齐空记录）
-  final List<DailyStat> heatmapStats;
-
-  /// 当前选中的日期（在格子上描边高亮）
+  /// 当前选中日期
   final DateTime selectedDate;
 
-  /// 每日码字目标（字），0 表示不设目标；设目标后颜色按达成度分档
+  /// 每日码字目标（字），0 表示不设目标
   final int dailyWordGoal;
 
-  /// 上一年回调
-  final VoidCallback onPreviousYear;
+  /// 点击某个日期格
+  final ValueChanged<DateTime>? onDateSelected;
 
-  /// 下一年回调，为空表示不可再往后翻
-  final VoidCallback? onNextYear;
-
-  /// 回到今年，为空表示当前已在本年
-  final VoidCallback? onBackToThisYear;
-
-  /// 点击月份标签回调（跳到该年该月）
-  final ValueChanged<DateTime>? onMonthSelected;
+  /// 展示的周数（默认 53 周，约 12 个月）
+  final int weeks;
 
   const WritingHeatmap({
-    required this.year,
-    required this.heatmapStats,
+    required this.stats,
     required this.selectedDate,
-    required this.onPreviousYear,
-    this.onNextYear,
-    this.onBackToThisYear,
-    this.onMonthSelected,
     this.dailyWordGoal = 0,
+    this.onDateSelected,
+    this.weeks = 53,
     super.key,
   });
 
+  /// 格子边长
+  static const double _cell = 16;
+
+  /// 格子间距
+  static const double _gap = 3;
+
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
     final DateTime today = _normalizeDate(DateTime.now());
     final DateTime selected = _normalizeDate(selectedDate);
 
-    // 汇总整年战绩：未来日期不参与统计，否则今年会被一堆"0 字"的日子稀释
-    final Map<int, int> wordsByDay = <int, int>{};
-    int totalWords = 0;
-    int activeDays = 0;
-    int goalReachedDays = 0;
+    // 以「本周周一」为右端，向前推 weeks-1 周作为起始周
+    final DateTime thisWeekStart =
+        today.subtract(Duration(days: today.weekday - 1));
+    final DateTime startWeek =
+        thisWeekStart.subtract(Duration(days: 7 * (weeks - 1)));
+
+    final Map<int, int> wordsByDate = <int, int>{};
     int maxWords = 0;
-    int streak = 0;
-    int longestStreak = 0;
-    for (final stat in heatmapStats) {
+    int lastMonthTotal = 0;
+    int lastMonthActiveDays = 0;
+    int lastMonthGoalDays = 0;
+    int periodTotal = 0;
+    int periodActiveDays = 0;
+    for (final stat in stats) {
       final DateTime day = _normalizeDate(stat.date);
-      if (day.year != year || day.isAfter(today)) continue;
-      wordsByDay[day.month * 100 + day.day] = stat.wordsAdded;
-      if (stat.wordsAdded > 0) {
-        totalWords += stat.wordsAdded;
-        activeDays += 1;
-        streak += 1;
-        if (streak > longestStreak) longestStreak = streak;
-        if (stat.wordsAdded > maxWords) maxWords = stat.wordsAdded;
+      wordsByDate[_dateKey(day)] = stat.wordsAdded;
+      if (stat.wordsAdded > maxWords) maxWords = stat.wordsAdded;
+      if (stat.wordsAdded <= 0) continue;
+      periodTotal += stat.wordsAdded;
+      periodActiveDays += 1;
+      if (day.year == today.year && day.month == today.month) {
+        lastMonthTotal += stat.wordsAdded;
+        lastMonthActiveDays += 1;
         if (dailyWordGoal > 0 && stat.wordsAdded >= dailyWordGoal) {
-          goalReachedDays += 1;
+          lastMonthGoalDays += 1;
         }
-      } else {
-        streak = 0;
       }
     }
-
-    final bool hasGoal = dailyWordGoal > 0;
 
     return Card(
       margin: EdgeInsets.zero,
@@ -90,57 +86,63 @@ class WritingHeatmap extends StatelessWidget {
           children: [
             _buildHeader(context, colorScheme),
             const SizedBox(height: 10),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                const double labelWidth = 22;
-                const double gap = 2;
-                final double usable = constraints.maxWidth - labelWidth;
-                // 31 列固定：缺少的日期（如 2 月 30 日）留空，保证各列日期对齐
-                final double cell =
-                    ((usable - gap * 30) / 31).clamp(5.0, 11.0).toDouble();
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _buildDayScale(context, colorScheme, cell, labelWidth),
-                    const SizedBox(height: 4),
-                    for (int month = 1; month <= 12; month++) ...[
-                      _buildMonthRow(
-                        context,
-                        colorScheme,
-                        month: month,
-                        cell: cell,
-                        labelWidth: labelWidth,
-                        wordsByDay: wordsByDay,
-                        maxWords: maxWords,
-                        today: today,
-                        selected: selected,
-                      ),
-                      const SizedBox(height: gap),
-                    ],
-                  ],
-                );
-              },
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildWeekLabels(context, colorScheme),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    // reverse：初始停在最近一周，往左滑看更早
+                    reverse: true,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _buildMonthLabels(
+                          context,
+                          colorScheme,
+                          startWeek: startWeek,
+                          today: today,
+                        ),
+                        const SizedBox(height: 4),
+                        _buildGrid(
+                          context,
+                          colorScheme,
+                          startWeek: startWeek,
+                          today: today,
+                          selected: selected,
+                          wordsByDate: wordsByDate,
+                          maxWords: maxWords,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: 10),
             Divider(
               height: 1,
               color: colorScheme.outlineVariant.withValues(alpha: 0.4),
             ),
             const SizedBox(height: 8),
-            _buildSummary(context, colorScheme,
-                totalWords: totalWords,
-                activeDays: activeDays,
-                goalReachedDays: goalReachedDays,
-                maxWords: maxWords,
-                longestStreak: longestStreak,
-                hasGoal: hasGoal),
+            _buildSummary(
+              context,
+              colorScheme,
+              monthTotal: lastMonthTotal,
+              monthActiveDays: lastMonthActiveDays,
+              monthGoalDays: lastMonthGoalDays,
+              periodTotal: periodTotal,
+              periodActiveDays: periodActiveDays,
+            ),
           ],
         ),
       ),
     );
   }
 
-  /// 标题行：年份导航 + 回今年
+  /// 标题行 + 图例
   Widget _buildHeader(BuildContext context, ColorScheme colorScheme) {
     return Row(
       children: [
@@ -154,117 +156,135 @@ class WritingHeatmap extends StatelessWidget {
         ),
         const SizedBox(width: 6),
         Text(
-          '年度热力图',
+          '码字热力图',
           style: context.titleMedium?.copyWith(fontWeight: FontWeight.bold),
         ),
         const Spacer(),
-        _buildNavButton(
-          context,
-          icon: Icons.chevron_left_rounded,
-          onPressed: onPreviousYear,
+        Text(
+          '少',
+          style: context.labelSmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+            fontSize: 9,
+          ),
         ),
-        GestureDetector(
-          onTap: onBackToThisYear,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              '$year',
-              style: context.labelMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-                color: colorScheme.onSurface,
-              ),
+        const SizedBox(width: 4),
+        for (final double alpha in _legendAlphas) ...[
+          Container(
+            width: 9,
+            height: 9,
+            margin: const EdgeInsets.only(right: 2),
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: alpha),
+              borderRadius: BorderRadius.circular(2),
             ),
           ),
-        ),
-        _buildNavButton(
-          context,
-          icon: Icons.chevron_right_rounded,
-          onPressed: onNextYear,
-        ),
-      ],
-    );
-  }
-
-  /// 日期刻度：只标 1 日与 5 的倍数，避免 31 个数字挤成一片
-  Widget _buildDayScale(
-    BuildContext context,
-    ColorScheme colorScheme,
-    double cell,
-    double labelWidth,
-  ) {
-    return Row(
-      children: [
-        SizedBox(width: labelWidth),
-        for (int day = 1; day <= 31; day++)
-          SizedBox(
-            width: cell,
-            child: day == 1 || day % 5 == 0
-                ? FittedBox(
-                    fit: BoxFit.scaleDown,
-                    child: Text(
-                      '$day',
-                      style: context.labelSmall?.copyWith(
-                        fontSize: 8,
-                        color: colorScheme.onSurfaceVariant
-                            .withValues(alpha: 0.7),
-                      ),
-                    ),
-                  )
-                : null,
+        ],
+        Text(
+          '多',
+          style: context.labelSmall?.copyWith(
+            color: colorScheme.onSurfaceVariant,
+            fontSize: 9,
           ),
+        ),
       ],
     );
   }
 
-  /// 单月一行：月份标签 + 31 个日期格
-  Widget _buildMonthRow(
-    BuildContext context,
-    ColorScheme colorScheme, {
-    required int month,
-    required double cell,
-    required double labelWidth,
-    required Map<int, int> wordsByDay,
-    required int maxWords,
-    required DateTime today,
-    required DateTime selected,
-  }) {
-    final bool monthSelected =
-        selected.year == year && selected.month == month;
-    return Row(
+  /// 左侧星期标签：只标一、三、五，避免七行文字挤在一起
+  Widget _buildWeekLabels(BuildContext context, ColorScheme colorScheme) {
+    final double rowHeight = _cell + _gap;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        SizedBox(
-          width: labelWidth,
-          child: GestureDetector(
-            onTap: onMonthSelected == null
-                ? null
-                : () => onMonthSelected!(DateTime(year, month)),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
+        // 与月份标签行等高对齐
+        const SizedBox(height: 16),
+        for (int weekday = 0; weekday < 7; weekday++)
+          SizedBox(
+            height: rowHeight,
+            child: Align(
+              alignment: Alignment.centerRight,
               child: Text(
-                '$month月',
+                weekday == 0
+                    ? '一'
+                    : weekday == 2
+                        ? '三'
+                        : weekday == 4
+                            ? '五'
+                            : '',
                 style: context.labelSmall?.copyWith(
                   fontSize: 9,
-                  color: monthSelected
-                      ? colorScheme.primary
-                      : colorScheme.onSurfaceVariant,
-                  fontWeight:
-                      monthSelected ? FontWeight.w600 : FontWeight.normal,
+                  color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
                 ),
               ),
             ),
           ),
-        ),
-        for (int day = 1; day <= 31; day++)
-          _buildCell(
-            colorScheme,
-            month: month,
-            day: day,
-            size: cell,
-            wordsByDay: wordsByDay,
-            maxWords: maxWords,
-            today: today,
-            selected: selected,
+      ],
+    );
+  }
+
+  /// 顶部月份标签：按列所在周的周一月份打点
+  Widget _buildMonthLabels(
+    BuildContext context,
+    ColorScheme colorScheme, {
+    required DateTime startWeek,
+    required DateTime today,
+  }) {
+    return SizedBox(
+      height: 16,
+      child: Row(
+        children: [
+          for (int week = 0; week < weeks; week++)
+            SizedBox(
+              width: _cell + _gap,
+              child: _isMonthStartWeek(startWeek, week)
+                  ? Text(
+                      '${startWeek.add(Duration(days: week * 7)).month}月',
+                      style: context.labelSmall?.copyWith(
+                        fontSize: 9,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    )
+                  : null,
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 该列是否为某月第一周（用于打月份标签）
+  bool _isMonthStartWeek(DateTime startWeek, int week) {
+    if (week == 0) return true;
+    final DateTime current = startWeek.add(Duration(days: week * 7));
+    final DateTime previous = startWeek.add(Duration(days: (week - 1) * 7));
+    return current.month != previous.month;
+  }
+
+  /// 格子矩阵：每列一周，每行一个 weekday
+  Widget _buildGrid(
+    BuildContext context,
+    ColorScheme colorScheme, {
+    required DateTime startWeek,
+    required DateTime today,
+    required DateTime selected,
+    required Map<int, int> wordsByDate,
+    required int maxWords,
+  }) {
+    return Row(
+      children: [
+        for (int week = 0; week < weeks; week++)
+          Column(
+            children: [
+              for (int weekday = 0; weekday < 7; weekday++)
+                _buildCell(
+                  context,
+                  colorScheme,
+                  date: startWeek.add(Duration(days: week * 7 + weekday)),
+                  today: today,
+                  selected: selected,
+                  wordsByDate: wordsByDate,
+                  maxWords: maxWords,
+                ),
+            ],
           ),
       ],
     );
@@ -272,132 +292,124 @@ class WritingHeatmap extends StatelessWidget {
 
   /// 单个日期格
   Widget _buildCell(
+    BuildContext context,
     ColorScheme colorScheme, {
-    required int month,
-    required int day,
-    required double size,
-    required Map<int, int> wordsByDay,
-    required int maxWords,
+    required DateTime date,
     required DateTime today,
     required DateTime selected,
+    required Map<int, int> wordsByDate,
+    required int maxWords,
   }) {
-    final DateTime date = DateTime(year, month, day);
-    // 该月没有这一天（如 2 月 30 日）或日期在未来：留空占位
-    if (date.month != month || date.isAfter(today)) {
-      return SizedBox(width: size, height: size);
-    }
-    final int words = wordsByDay[month * 100 + day] ?? 0;
-    final double alpha = _heatAlpha(words, maxWords);
+    final bool isFuture = date.isAfter(today);
+    final int words = wordsByDate[_dateKey(date)] ?? 0;
+    final double alpha = isFuture ? 0 : _heatAlpha(words, maxWords);
+    final Color background = alpha <= 0
+        ? colorScheme.onSurfaceVariant.withValues(alpha: isFuture ? 0.03 : 0.06)
+        : colorScheme.primary.withValues(alpha: alpha);
     final bool isSelected = date == selected;
-    final String message = words > 0
-        ? '$month月$day日 · ${WordCountUtils.formatWordCount(words, wanThreshold: 100000)} 字'
-        : '$month月$day日 · 无记录';
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Tooltip(
-        message: message,
-        waitDuration: const Duration(milliseconds: 250),
-        child: Container(
-          margin: const EdgeInsets.all(0.5),
-          decoration: BoxDecoration(
-            color: alpha <= 0
-                ? colorScheme.onSurfaceVariant.withValues(alpha: 0.08)
-                : colorScheme.primary.withValues(alpha: alpha),
-            borderRadius: BorderRadius.circular(1.5),
-            border: isSelected
-                ? Border.all(color: colorScheme.primary, width: 1)
-                : null,
+    final String message = isFuture
+        ? '${date.month}月${date.day}日 · 未到'
+        : '${date.month}月${date.day}日 · ${words > 0 ? '${WordCountUtils.formatWordCount(words, wanThreshold: 100000)} 字' : '无记录'}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: _gap, right: _gap),
+      child: GestureDetector(
+        onTap: isFuture || onDateSelected == null
+            ? null
+            : () => onDateSelected!(date),
+        child: Tooltip(
+          message: message,
+          waitDuration: const Duration(milliseconds: 250),
+          child: Container(
+            width: _cell,
+            height: _cell,
+            decoration: BoxDecoration(
+              color: background,
+              borderRadius: BorderRadius.circular(2.5),
+              border: isSelected
+                  ? Border.all(color: colorScheme.primary, width: 1.4)
+                  : null,
+            ),
           ),
         ),
       ),
     );
   }
 
-  /// 年度汇总行：与网格形成"明细 + 合计"的闭环
+  /// 汇总行：本月 + 近一年
   Widget _buildSummary(
     BuildContext context,
     ColorScheme colorScheme, {
-    required int totalWords,
-    required int activeDays,
-    required int goalReachedDays,
-    required int maxWords,
-    required int longestStreak,
-    required bool hasGoal,
+    required int monthTotal,
+    required int monthActiveDays,
+    required int monthGoalDays,
+    required int periodTotal,
+    required int periodActiveDays,
   }) {
-    final String goalText = hasGoal ? ' · 达标 $goalReachedDays 天' : '';
-    final String summary = totalWords > 0
-        ? '$year 年 ${WordCountUtils.formatWordCountShort(totalWords, wanThreshold: 100000)} 字'
-            ' · $activeDays 天有记录$goalText'
-            '\n最长连续 $longestStreak 天'
-        : '$year 年暂无码字记录';
-    return Row(
+    final bool hasGoal = dailyWordGoal > 0;
+    final String monthText = monthTotal > 0
+        ? '本月 ${WordCountUtils.formatWordCountShort(monthTotal, wanThreshold: 100000)} 字 · $monthActiveDays 天有记录${hasGoal ? ' · 达标 $monthGoalDays 天' : ''}'
+        : '本月暂无码字记录';
+    final String periodText = periodTotal > 0
+        ? '近一年 ${WordCountUtils.formatWordCountShort(periodTotal, wanThreshold: 100000)} 字 · $periodActiveDays 天有记录'
+        : '近一年暂无码字记录';
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(
-          Icons.edit_calendar_outlined,
-          size: 14,
-          color: colorScheme.onSurfaceVariant,
-        ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: Text(
-            summary,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style:
-                context.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
-          ),
-        ),
-        if (maxWords > 0)
-          Text(
-            '最高 ${WordCountUtils.formatWordCountShort(maxWords, wanThreshold: 100000)} 字',
-            style: context.labelSmall?.copyWith(
-              color: colorScheme.primary.withValues(alpha: 0.85),
+        Row(
+          children: [
+            Icon(
+              Icons.edit_calendar_outlined,
+              size: 14,
+              color: colorScheme.onSurfaceVariant,
             ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                monthText,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.labelSmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          periodText,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: context.labelSmall?.copyWith(
+            color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
           ),
+        ),
       ],
     );
   }
 
-  /// 年份切换按钮
-  Widget _buildNavButton(
-    BuildContext context, {
-    required IconData icon,
-    VoidCallback? onPressed,
-  }) {
-    final ColorScheme colorScheme = Theme.of(context).colorScheme;
-    return IconButton(
-      icon: Icon(icon, size: 18),
-      onPressed: onPressed,
-      visualDensity: VisualDensity.compact,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-      color: onPressed == null
-          ? colorScheme.onSurfaceVariant.withValues(alpha: 0.3)
-          : colorScheme.onSurfaceVariant,
-    );
-  }
+  /// 图例使用的三档透明度（与参考图一致：浅 / 中 / 深）
+  static const List<double> _legendAlphas = <double>[0.3, 0.58, 0.9];
 
-  /// 按当日字数返回热力背景透明度
-  ///
-  /// 设了目标就按"达成度"分档：目标是可执行的尺度，深浅直接回答"这天写到不到位"；
-  /// 没设目标时退回按全年最高值分档，保证任何一年都能看出相对强弱。
+  /// 单日热度三档：设了目标按达成度，否则按区间最高值
   double _heatAlpha(int words, int maxWords) {
     if (words <= 0) return 0;
     if (dailyWordGoal > 0) {
-      if (words >= dailyWordGoal) return 0.85;
+      if (words >= dailyWordGoal) return 0.9;
       final double ratio = words / dailyWordGoal;
-      if (ratio >= 0.66) return 0.5;
-      if (ratio >= 0.33) return 0.32;
-      return 0.16;
+      if (ratio >= 0.5) return 0.58;
+      return 0.3;
     }
-    if (maxWords <= 0) return 0.16;
+    if (maxWords <= 0) return 0.3;
     final double ratio = words / maxWords;
-    if (ratio >= 0.6) return 0.7;
-    if (ratio >= 0.3) return 0.45;
-    return 0.22;
+    if (ratio >= 0.66) return 0.9;
+    if (ratio >= 0.33) return 0.58;
+    return 0.3;
   }
+
+  /// 日期数值键，便于按天查表
+  int _dateKey(DateTime date) => date.year * 10000 + date.month * 100 + date.day;
 
   /// 将日期归一化为当天零点
   DateTime _normalizeDate(DateTime date) =>
