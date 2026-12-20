@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -176,10 +177,18 @@ class UpdateService {
   /// 建连后等响应头、以及响应头之后等下一个数据块，两个阶段都用这个阈值
   static const Duration _stallTimeout = Duration(seconds: 10);
 
-  /// 通道切换的总尝试次数上限
+  /// 通道活动检查间隔
   ///
-  /// 镜像与直连循环接力续传，正常弱网下几轮就能把包下完；
-  /// 两条通道同时不可用时必须有个上限，否则会原地反复切换空转
+  /// 看门狗按此间隔轮询「距上次有动静过了多久」，250ms 足以让 10 秒阈值
+  /// 精确生效，又不至于带来可见的定时器开销
+  static const Duration _activityPollInterval = Duration(milliseconds: 250);
+
+  /// 判定通道卡死后，等待这一次尝试收尾的宽限时长
+  ///
+  /// 取消底层请求后要等它把写盘句柄关掉，否则下一条通道会和它同时写同一个
+  /// .part 文件；宽限期到了仍未退出就带放弃标记强制丢弃这次尝试
+  static const Duration _stallGrace = Duration(seconds: 2);
+
   /// 检查更新可用作兜底的代理前缀
   ///
   /// 移动网络直连 api.github.com 偶发超时，代理可直接转发同一个 API 地址。
@@ -488,12 +497,34 @@ class UpdateService {
     var attempts = 0;
     var idleStreak = 0;
     var lastBytes = await _partBytes(partPath);
+    // 每条通道连续「一点数据都没下到」的次数：连续空转的通道排到后面，
+    // 让还活着的通道连续接力，避免两条通道把时间平分给一条死通道
+    final Map<String, int> zeroStreak = <String, int>{
+      for (final String candidate in urls) candidate: 0,
+    };
+    List<String> orderedUrls() {
+      final List<String> order = List<String>.of(urls);
+      order.sort((String a, String b) {
+        final int streakA = zeroStreak[a] ?? 0;
+        final int streakB = zeroStreak[b] ?? 0;
+        if (streakA != streakB) return streakA.compareTo(streakB);
+        return urls.indexOf(a).compareTo(urls.indexOf(b));
+      });
+      return order;
+    }
+
     while (true) {
       _throwIfCancelled(cancelToken);
 
-      final String url = urls[attempts % urls.length];
+      final String url = orderedUrls()[attempts % urls.length];
       attempts++;
-      onChannel?.call(channelLabel(url));
+      // 界面上要看得见程序在干活：除了通道名还带上这是第几次尝试，
+      // 用户能区分「正在换通道」和「彻底卡死」
+      onChannel?.call(
+        attempts <= 1
+            ? channelLabel(url)
+            : '${channelLabel(url)}（第 $attempts 次尝试）',
+      );
       try {
         await _downloadWithResume(
           dio: dio,
@@ -509,12 +540,14 @@ class UpdateService {
         rethrow;
       } on UpdateException catch (_) {
         // 换下一个通道续传，已下载的部分保留
-        final bytes = await _partBytes(partPath);
+        final int bytes = await _partBytes(partPath);
         if (bytes > lastBytes) {
           // 这次虽然中断，但数据确实往前推了，马上换通道接着下
           lastBytes = bytes;
           idleStreak = 0;
+          zeroStreak[url] = 0;
         } else {
+          zeroStreak[url] = (zeroStreak[url] ?? 0) + 1;
           idleStreak++;
           // 完全空转时短暂退避，避免疯狂重连；退避期间依然可以取消
           final int waitMs = idleStreak > urls.length * 2 ? 5000 : 400 * idleStreak;
@@ -552,8 +585,8 @@ class UpdateService {
   /// 断点续传下载单个地址
   ///
   /// 已下载的分片以 `Range` 请求续传，镜像不支持时自动从头重来；
-  /// 速率持续过低或长时间没有数据会主动中断，交给外层换下一条通道；
-  /// 完成后校验文件长度再改名，避免留下半截安装包
+  /// 整条链路超过 [_stallTimeout] 没有任何字节进展就主动中断，交给外层换下一条通道；
+  /// 完成后校验文件长度与摘要再改名，避免留下半截安装包
   static Future<void> _downloadWithResume({
     required Dio dio,
     required String url,
@@ -565,7 +598,8 @@ class UpdateService {
   }) async {
     _throwIfCancelled(cancelToken);
     final partFile = File(partPath);
-    final initialLength = await partFile.exists() ? await partFile.length() : 0;
+    final int initialLength =
+        await partFile.exists() ? await partFile.length() : 0;
     var existing = initialLength;
 
     if (existing > 0 && asset.size > 0 && existing >= asset.size) {
@@ -579,47 +613,121 @@ class UpdateService {
       existing = 0;
     }
 
-    RandomAccessFile? raf;
-    var received = existing;
-    final overall = Stopwatch()..start();
+    // 本次尝试的独立状态：请求令牌、最近一次有动静的时刻、放弃标记
+    final CancelToken requestToken = CancelToken();
+    var abandoned = false;
+    var finished = false;
+    var lastActivityAt = DateTime.now();
+    final Completer<void> stalled = Completer<void>();
 
-    // 无响应看门狗：建连成功后镜像常常排着队不回响应头，这一等能拖到
-    // receiveTimeout 的三十分钟。这里单独计时，到点取消请求交给外层换下一条通道；
-    // 必须真的取消内部令牌，只让 future 超时的话连接会一直挂着继续吃带宽
-    const Duration stallLimit = _stallTimeout;
-    final CancelToken stallToken = CancelToken();
-    var stalled = false;
-    final Timer stallTimer = Timer(stallLimit, () {
-      stalled = true;
-      if (!stallToken.isCancelled) stallToken.cancel();
-    });
+    void markActivity() {
+      lastActivityAt = DateTime.now();
+    }
+
+    // 用户点取消时同步断掉内部令牌，别让看门狗把取消响应拖到十秒之后
     final CancelToken? outerToken = cancelToken?.raw;
     if (outerToken != null) {
       if (outerToken.isCancelled) {
-        stallTimer.cancel();
         throw const UpdateCancelledException();
       }
-      // 用户点取消时同步断掉内部令牌，别让看门狗把取消响应拖到十秒之后
       unawaited(outerToken.whenCancel.then((_) {
-        if (!stallToken.isCancelled) stallToken.cancel();
+        if (!requestToken.isCancelled) requestToken.cancel();
       }));
     }
 
+    // 统一活动看门狗：不管卡在建连、等响应头、等数据块还是写盘，
+    // 只要整条链路 [_stallTimeout] 内没有任何字节进展就判这条通道失效。
+    // 只挂数据块回调不够——通道彻底卡死时压根没有数据块，判速永远不触发；
+    // 只靠流上的 timeout 也不够——等响应头、写盘这些阶段都不在它的计时范围内，
+    // 通道能建连却迟迟不回响应头时，界面会一直停在原地等 receiveTimeout 的半小时
+    final Timer watchdog = Timer.periodic(_activityPollInterval, (_) {
+      if (finished || stalled.isCompleted) return;
+      if (DateTime.now().difference(lastActivityAt) < _stallTimeout) return;
+      abandoned = true;
+      if (!requestToken.isCancelled) requestToken.cancel();
+      if (!stalled.isCompleted) stalled.complete();
+    });
+
+    final Future<void> work = _streamToPart(
+      dio: dio,
+      url: url,
+      partFile: partFile,
+      targetPath: targetPath,
+      asset: asset,
+      baseline: initialLength,
+      existing: existing,
+      requestToken: requestToken,
+      cancelToken: cancelToken,
+      onProgress: onProgress,
+      markActivity: markActivity,
+      isAbandoned: () => abandoned,
+    );
+
     try {
-      final response = await dio.get<ResponseBody>(
+      // 两个 future 竞速，谁先到用谁的结果：
+      // 下载主体先完成就是这一遍下完了；看门狗先到说明通道没响应，
+      // 立刻按「换通道」向上抛可重试异常，不等网络层自己超时
+      await Future.any<void>(<Future<void>>[
+        work,
+        stalled.future.then<void>((_) {
+          throw const UpdateException('通道没有响应，正在切换通道');
+        }),
+      ]);
+    } finally {
+      finished = true;
+      watchdog.cancel();
+      if (abandoned) {
+        // 宽限期内等这次尝试自己退出，避免和下一条通道同时写同一个分片文件；
+        // 超时也照常继续，内部已置放弃标记，后续每个写盘点都会自行退出
+        try {
+          await work.timeout(_stallGrace);
+        } catch (_) {
+          // 放弃中的尝试抛什么都无所谓，结果已经作废
+        }
+      }
+    }
+  }
+
+  /// 单次通道尝试的下载主体：发请求、收数据块、写盘、校验、改名
+  ///
+  /// 只负责一次尝试，通道是否还活着由外层看门狗判定；
+  /// [isAbandoned] 置位后每个写盘点立刻退出，避免被判定失效的尝试继续写盘
+  static Future<void> _streamToPart({
+    required Dio dio,
+    required String url,
+    required File partFile,
+    required String targetPath,
+    required UpdateAsset asset,
+    required int baseline,
+    required int existing,
+    required CancelToken requestToken,
+    required UpdateCancelToken? cancelToken,
+    required void Function(double?)? onProgress,
+    required void Function() markActivity,
+    required bool Function() isAbandoned,
+  }) async {
+    RandomAccessFile? raf;
+    var received = existing;
+    final Stopwatch overall = Stopwatch()..start();
+
+    try {
+      final Response<ResponseBody> response = await dio.get<ResponseBody>(
         url,
-        cancelToken: stallToken,
+        cancelToken: requestToken,
         options: Options(
           responseType: ResponseType.stream,
           headers: existing > 0 ? {'Range': 'bytes=$existing-'} : null,
           receiveTimeout: const Duration(minutes: 30),
-          validateStatus: (status) => status != null && status < 400,
+          validateStatus: (int? status) => status != null && status < 400,
         ),
       );
-      // 响应头到了：无响应计时结束，之后改按数据块间隔计时
-      stallTimer.cancel();
+      // 响应头到了：算一次有动静，之后改按数据块与写盘进度计时
+      markActivity();
+      if (isAbandoned()) {
+        throw const UpdateException('通道没有响应，正在切换通道');
+      }
 
-      final status = response.statusCode ?? 0;
+      final int status = response.statusCode ?? 0;
       if (existing > 0 && status != 206) {
         // 服务端不支持断点续传，丢弃已有的半截文件
         existing = 0;
@@ -630,34 +738,38 @@ class UpdateService {
       raf = await partFile.open(
         mode: existing > 0 ? FileMode.append : FileMode.write,
       );
+      markActivity();
 
-      final body = response.data;
+      final ResponseBody? body = response.data;
       if (body == null) {
         throw const UpdateException('下载响应为空，请稍后重试');
       }
 
-      final totalBytes = asset.size > 0 ? asset.size : 0;
+      final int totalBytes = asset.size > 0 ? asset.size : 0;
       var windowBytes = 0;
-      final window = Stopwatch()..start();
+      final Stopwatch window = Stopwatch()..start();
 
-      // 块间断流同样要计时：通道半死时能建连、能回响应头，就是不吐数据，
-      // 而速率判据挂在数据块回调上，没有数据块就永远等不到。timeout 到点
-      // 会取消订阅并抛 TimeoutException，比 receiveTimeout 的三十分钟快得多
-      final Stream<List<int>> bodyStream = body.stream.timeout(stallLimit);
+      // 块间断流再单独计一层时：流上没有新事件时 timeout 才会触发，
+      // 比 receiveTimeout 的三十分钟快得多，和看门狗互为兜底
+      final Stream<List<int>> bodyStream = body.stream.timeout(_stallTimeout);
 
-      await for (final chunk in bodyStream) {
+      await for (final List<int> chunk in bodyStream) {
         _throwIfCancelled(cancelToken);
+        if (isAbandoned()) {
+          throw const UpdateException('通道没有响应，正在切换通道');
+        }
 
         await raf.writeFrom(chunk);
+        markActivity();
         received += chunk.length;
         windowBytes += chunk.length;
         if (totalBytes > 0) onProgress?.call(received / totalBytes);
 
         // 每 3 秒结一次速，过慢就换通道，别把时间耗在慢镜像上
         if (window.elapsedMilliseconds >= 3000) {
-          final rate = windowBytes * 1000 / window.elapsedMilliseconds;
+          final double rate = windowBytes * 1000 / window.elapsedMilliseconds;
           if (rate < _slowChannelBytesPerSecond) {
-            throw UpdateException('当前下载通道过慢，正在切换');
+            throw const UpdateException('当前下载通道过慢，正在切换');
           }
           windowBytes = 0;
           window.reset();
@@ -669,7 +781,7 @@ class UpdateService {
 
       // 收尾校验要读几十兆、算一遍摘要，期间点了取消就不该继续走完
       _throwIfCancelled(cancelToken);
-      final length = await partFile.length();
+      final int length = await partFile.length();
       if (asset.size > 0 && length != asset.size) {
         await partFile.writeAsBytes(const <int>[], flush: true);
         throw UpdateException('安装包不完整（$length/${asset.size} 字节），请重试');
@@ -677,7 +789,7 @@ class UpdateService {
 
       // 长度对上不代表内容对：镜像偶尔会回一段等长的错误内容，
       // 摘要不符就丢掉这个包，交给外层换通道重下
-      if (!await _digestMatches(partPath, asset)) {
+      if (!await _digestMatches(partFile.path, asset)) {
         await partFile.writeAsBytes(const <int>[], flush: true);
         throw const UpdateException('安装包校验失败，正在切换通道重试');
       }
@@ -688,25 +800,18 @@ class UpdateService {
       await partFile.rename(targetPath);
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) {
-        // 内部令牌只由看门狗和用户取消触发：看门狗到点说明通道没响应，
-        // 得按"换通道"往上抛，不能让界面以为用户自己点了取消
-        if (stalled && !(cancelToken?.isCancelled ?? false)) {
-          throw UpdateException(
-            '通道 ${stallLimit.inSeconds} 秒没有数据，正在切换通道',
-          );
-        }
-        throw const UpdateCancelledException();
+        // 内部令牌只由看门狗和用户取消触发：用户取消照实上报，
+        // 看门狗触发说明通道没响应，得按「换通道」往上抛，别让界面以为用户点了取消
+        _throwIfCancelled(cancelToken);
+        throw const UpdateException('通道没有响应，正在切换通道');
       }
       throw UpdateException(_describeError(e));
     } on TimeoutException {
       // 响应头之后数据块断流，同样按通道没响应处理，交给外层换下一条续传
-      throw UpdateException(
-        '通道 ${stallLimit.inSeconds} 秒没有数据，正在切换通道',
-      );
+      throw const UpdateException('通道没有响应，正在切换通道');
     } finally {
-      stallTimer.cancel();
       await raf?.close();
-      _recordSpeed(url, received - initialLength, overall.elapsedMilliseconds);
+      _recordSpeed(url, received - baseline, overall.elapsedMilliseconds);
     }
   }
 
@@ -802,10 +907,14 @@ class UpdateService {
   }
 
   /// 计算文件的 SHA-256 摘要（小写十六进制）
-  static Future<String> fileSha256(String path) async {
-    final crypto.Digest digest =
-        await crypto.sha256.bind(File(path).openRead()).first;
-    return digest.toString();
+  static Future<String> fileSha256(String path) {
+    // 安装包三十多兆，摘要计算放在主 isolate 上会占住 UI 线程几百毫秒起，
+    // 期间进度条不动、点击也不跟手；丢到后台 isolate 算，主线程只管刷新界面
+    return Isolate.run(() async {
+      final crypto.Digest digest =
+          await crypto.sha256.bind(File(path).openRead()).first;
+      return digest.toString();
+    });
   }
 
   /// 校验文件摘要是否与资产声明一致

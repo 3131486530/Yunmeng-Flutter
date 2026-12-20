@@ -84,8 +84,17 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
   /// 是否显示替换区域
   bool _showReplace = false;
 
+  /// 匹配结果的数量上限
+  ///
+  /// 一个字的查找词在几十万字的书里能匹配出几万处，全部收进列表既吃内存，
+  /// 又让编辑器每次刷新都去比对海量选区；保留前两万处已足够用户跳转定位
+  static const int _maxFindMatches = 20000;
+
   /// 匹配结果列表（存储每个匹配的起始和结束偏移量）
   final List<TextSelection> _findMatches = [];
+
+  /// 本次匹配是否因为命中上限而被截断
+  bool _findMatchesTruncated = false;
 
   /// 当前匹配索引（在 _findMatches 中的位置，-1 表示无选中匹配）
   int _currentMatchIndex = -1;
@@ -220,6 +229,9 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
 
   /// 总匹配数
   int get totalMatchCount => _findMatches.length;
+
+  /// 匹配数量是否已达上限并被截断（界面可据此提示结果未列全）
+  bool get findMatchesTruncated => _findMatchesTruncated;
 
   List<EditorTab> get openedTabs => _openedTabsView;
 
@@ -776,6 +788,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     }
 
     _findMatches.clear();
+    _findMatchesTruncated = false;
 
     if (text.isEmpty) {
       _currentMatchIndex = -1;
@@ -794,6 +807,11 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       while (startIndex < sourceText.length) {
         final index = sourceText.indexOf(searchText, startIndex);
         if (index == -1) break;
+        if (_findMatches.length >= _maxFindMatches) {
+          // 到顶就停：继续扫只是把时间和内存耗在用户翻不到底的列表上
+          _findMatchesTruncated = true;
+          break;
+        }
         // 结尾偏移必须夹在正文长度内，否则会给编辑器一个非法的选区
         final matchEnd = (index + searchTextLength).clamp(index, text.length);
         _findMatches.add(TextSelection(
