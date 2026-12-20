@@ -28,8 +28,7 @@ class AppearanceSection extends ConsumerWidget {
     return SettingSectionCard(
       title: '外观',
       children: [
-        _buildSummaryTile(context, themeProvider),
-        const KeyColorSection(),
+        _buildAppearanceBlock(context, themeProvider),
         // 界面字体：无法枚举系统字体，改为弹窗选择字体文件
         _buildAppFontTile(context, themeProvider),
         _buildAppFontSizeTile(themeProvider),
@@ -39,11 +38,11 @@ class AppearanceSection extends ConsumerWidget {
     );
   }
 
-  /// 当前外观摘要
+  /// 当前外观
   ///
-  /// 把自定义颜色、界面字号与界面字体合成一句话，
-  /// 用户不逐项展开弹窗也能确认当前观感，也让「恢复默认外观」前有对照。
-  Widget _buildSummaryTile(
+  /// 把自定义颜色、界面字号与界面字体合成一句话作为摘要，
+  /// 并在同一项内直接列出十项可编辑关键色，调整配色不必再进二级面板。
+  Widget _buildAppearanceBlock(
     BuildContext context,
     ThemeHandle themeProvider,
   ) {
@@ -59,10 +58,16 @@ class AppearanceSection extends ConsumerWidget {
           '字体 ${_currentAppFontLabel(themeProvider)}',
         ];
 
-        return SettingTile(
-          icon: Icons.palette_outlined,
-          title: '当前外观',
-          subtitle: parts.join(' · '),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SettingTile(
+              icon: Icons.palette_outlined,
+              title: '当前外观',
+              subtitle: parts.join(' · '),
+            ),
+            const KeyColorSection(),
+          ],
         );
       },
     );

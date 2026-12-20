@@ -176,10 +176,11 @@ class UpdateService {
   /// 建连后等响应头、以及响应头之后等下一个数据块，两个阶段都用这个阈值
   static const Duration _stallTimeout = Duration(seconds: 10);
 
-  /// 已放开限速兜底那一遍的容忍时长
+  /// 通道切换的总尝试次数上限
   ///
-  /// 这时候没有下一条通道可切，10 秒在弱网抖动下太紧，放宽到 30 秒再判死
-  static const Duration _stallTimeoutRelaxed = Duration(seconds: 30);
+  /// 镜像与直连循环接力续传，正常弱网下几轮就能把包下完；
+  /// 两条通道同时不可用时必须有个上限，否则会原地反复切换空转
+  static const int _maxChannelAttempts = 8;
 
   /// 检查更新可用作兜底的代理前缀
   ///
@@ -480,9 +481,17 @@ class UpdateService {
     final dio = _downloadClientFor();
 
     String? lastMessage;
-    for (final url in urls) {
+    // 通道之间循环切换：加速镜像与 GitHub 直连按顺序轮流接力，
+    // 每次切换都靠 Range 续传已下载的部分，一条卡住就换另一条接着下；
+    // 只有一条候选地址时没有可切换的通道，失败一次就交给上层报错；
+    // 多条通道时给总切换次数兜底，避免两条同时不可用时原地空转
+    final int maxAttempts = urls.length > 1 ? _maxChannelAttempts : 1;
+    var attempt = 0;
+    while (attempt < maxAttempts) {
       _throwIfCancelled(cancelToken);
 
+      final String url = urls[attempt % urls.length];
+      attempt++;
       onChannel?.call(channelLabel(url));
       try {
         await _downloadWithResume(
@@ -503,39 +512,13 @@ class UpdateService {
       }
     }
 
-    // 所有通道都被判慢时，别再拆成多段并行：一段出错整包要重来，
-    // 弱网下反而更容易卡死，还要求镜像稳定支持 Range。
-    // 这里放开限速，用第一个通道接着已下载的部分续传跑完。
-    if (urls.isNotEmpty) {
-      _throwIfCancelled(cancelToken);
-
-      onChannel?.call(channelLabel(urls.first));
-      try {
-        await _downloadWithResume(
-          dio: dio,
-          url: urls.first,
-          partPath: partPath,
-          targetPath: savePath,
-          asset: asset,
-          onProgress: onProgress,
-          cancelToken: cancelToken,
-          enforceSpeed: false,
-        );
-        return savePath;
-      } on UpdateCancelledException {
-        rethrow;
-      } on UpdateException catch (e) {
-        lastMessage = e.message;
-      }
-    }
-
     throw UpdateException(lastMessage ?? '下载失败，请稍后重试');
   }
 
   /// 断点续传下载单个地址
   ///
   /// 已下载的分片以 `Range` 请求续传，镜像不支持时自动从头重来；
-  /// [enforceSpeed] 为真时速率持续过低会主动中断，交给外层换更快的通道；
+  /// 速率持续过低或长时间没有数据会主动中断，交给外层换下一条通道；
   /// 完成后校验文件长度再改名，避免留下半截安装包
   static Future<void> _downloadWithResume({
     required Dio dio,
@@ -545,7 +528,6 @@ class UpdateService {
     required UpdateAsset asset,
     void Function(double? progress)? onProgress,
     UpdateCancelToken? cancelToken,
-    bool enforceSpeed = true,
   }) async {
     _throwIfCancelled(cancelToken);
     final partFile = File(partPath);
@@ -570,8 +552,7 @@ class UpdateService {
     // 无响应看门狗：建连成功后镜像常常排着队不回响应头，这一等能拖到
     // receiveTimeout 的三十分钟。这里单独计时，到点取消请求交给外层换下一条通道；
     // 必须真的取消内部令牌，只让 future 超时的话连接会一直挂着继续吃带宽
-    final Duration stallLimit =
-        enforceSpeed ? _stallTimeout : _stallTimeoutRelaxed;
+    const Duration stallLimit = _stallTimeout;
     final CancelToken stallToken = CancelToken();
     var stalled = false;
     final Timer stallTimer = Timer(stallLimit, () {
@@ -639,7 +620,7 @@ class UpdateService {
         if (totalBytes > 0) onProgress?.call(received / totalBytes);
 
         // 每 3 秒结一次速，过慢就换通道，别把时间耗在慢镜像上
-        if (enforceSpeed && window.elapsedMilliseconds >= 3000) {
+        if (window.elapsedMilliseconds >= 3000) {
           final rate = windowBytes * 1000 / window.elapsedMilliseconds;
           if (rate < _slowChannelBytesPerSecond) {
             throw UpdateException('当前下载通道过慢，正在切换');

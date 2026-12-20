@@ -151,98 +151,33 @@ int countCustomKeyColors(ThemeHandle handle) {
 KeyColors currentCustomKeyColors(ThemeHandle handle) =>
     handle.activeCustomTheme?.light ?? KeyColors.empty;
 
-/// 外观设置中的「自定义配色」区域
+/// 「当前外观」中的十项关键色编辑区
 ///
-/// 直接展示十项可编辑关键色，修改任意一项即写入并激活承载自定义颜色的
+/// 直接列出十项可编辑关键色，修改任意一项即写入并激活承载自定义颜色的
 /// 主题，未调整的字段继续沿用基底调色板锚点；应用固定使用浅色模式。
 class KeyColorSection extends ConsumerWidget {
   const KeyColorSection({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final colorScheme = Theme.of(context).colorScheme;
     final ThemeHandle handle = themeHandle(ref);
     final KeyColors colors = currentCustomKeyColors(handle);
-    final int overridden = countCustomKeyColors(handle);
     const ThemePalette base = ThemePalette.light;
 
-    final Color background =
-        ColorUtils.parseHex(colors.background ?? ColorUtils.toHex(base.scaffoldBackground));
-    final Color surface =
-        ColorUtils.parseHex(colors.surface ?? ColorUtils.toHex(base.surface));
-    final Color primary =
-        ColorUtils.parseHex(colors.primary ?? ColorUtils.toHex(base.primary));
-    final Color text = ColorUtils.parseHex(colors.text ?? ColorUtils.toHex(base.text));
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // 标题与整体重置
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 12, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  '自定义配色',
-                  style: context.titleLarge?.copyWith(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              if (overridden > 0)
-                TextButton(
-                  onPressed: () => _apply(handle, KeyColors.empty),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: const Size(0, 32),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text('全部重置', style: TextStyle(fontSize: 13)),
-                ),
-            ],
-          ),
-        ),
-        // 配色预览：背景、表面、主色与文字色实时组合
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 2),
-          child: _KeyColorPreview(
-            background: background,
-            surface: surface,
-            primary: primary,
-            text: text,
-          ),
-        ),
-        // 十项关键色
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 6, 20, 4),
-          child: Column(
-            children: [
-              for (final _KeyColorField field in _keyColorFields)
-                _KeyColorRow(
-                  label: field.label,
-                  overrideHex: field.read(colors),
-                  baseColor: field.base(base),
-                  onChanged: (String? value) =>
-                      _apply(handle, field.write(colors, value)),
-                ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 2, 20, 14),
-          child: Text(
-            overridden == 0
-                ? '尚未调整任何颜色，点击任意一项即可修改'
-                : '已调整 $overridden / ${_keyColorFields.length} 项',
-            style: context.bodySmall?.copyWith(
-              fontSize: 12,
-              color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+      child: Column(
+        children: [
+          for (final _KeyColorField field in _keyColorFields)
+            _KeyColorRow(
+              label: field.label,
+              overrideHex: field.read(colors),
+              baseColor: field.base(base),
+              onChanged: (String? value) =>
+                  _apply(handle, field.write(colors, value)),
             ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -366,104 +301,6 @@ class _KeyColorRow extends StatelessWidget {
             ],
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// 配色实时预览条
-///
-/// 按当前生效的背景、表面、主色与文字色渲染示意区域，
-/// 调整任意关键色后即时反映，便于判断配色是否协调。
-class _KeyColorPreview extends StatelessWidget {
-  /// 页面背景色
-  final Color background;
-
-  /// 表面色
-  final Color surface;
-
-  /// 主色调
-  final Color primary;
-
-  /// 主要文字颜色
-  final Color text;
-
-  const _KeyColorPreview({
-    required this.background,
-    required this.surface,
-    required this.primary,
-    required this.text,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    // 主色上的文字颜色按亮度自动取黑或白，保证对比度
-    final Color onPrimary =
-        primary.computeLuminance() > 0.5 ? Colors.black87 : Colors.white;
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.6),
-        ),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 74,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-            decoration: BoxDecoration(
-              color: primary,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Text(
-              '主色',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: onPrimary,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-              decoration: BoxDecoration(
-                color: surface,
-                borderRadius: BorderRadius.circular(9),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    height: 6,
-                    width: double.infinity,
-                    decoration: BoxDecoration(
-                      color: text.withValues(alpha: 0.85),
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Container(
-                    height: 6,
-                    width: 92,
-                    decoration: BoxDecoration(
-                      color: text.withValues(alpha: 0.4),
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
