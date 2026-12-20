@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 设置分组的卡片容器
 ///
@@ -147,7 +146,7 @@ class SettingTile extends StatelessWidget {
               // 顶部对齐：副标题换行时，图标与右侧控件始终保持在首行位置
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _buildIconBox(effectiveAccent, context.iconTintColor),
+                _buildIconBox(effectiveAccent),
                 const SizedBox(width: 14),
                 // 标题与副标题
                 Expanded(child: _buildTitleColumn(context, colorScheme)),
@@ -181,7 +180,7 @@ class SettingTile extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _buildIconBox(accent, context.iconTintColor),
+        _buildIconBox(accent),
         const SizedBox(width: 14),
         Expanded(child: _buildTitleColumn(context, colorScheme)),
       ],
@@ -189,10 +188,7 @@ class SettingTile extends StatelessWidget {
   }
 
   /// 图标容器：使用强调色的低透明度背景
-  ///
-  /// [tint] 为用户单独设置的图标颜色，非空时图标使用该颜色，
-  /// 容器背景仍沿用强调色，保证整体观感统一
-  Widget _buildIconBox(Color accent, Color? tint) {
+  Widget _buildIconBox(Color accent) {
     return Container(
       width: 36,
       height: 36,
@@ -203,7 +199,7 @@ class SettingTile extends StatelessWidget {
       child: Icon(
         icon,
         size: 18,
-        color: tint ?? accent,
+        color: accent,
       ),
     );
   }

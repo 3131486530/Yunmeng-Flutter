@@ -14,7 +14,6 @@ import 'package:yunmeng/pages/workspace/widgets/quick_symbol_panel.dart';
 import 'package:yunmeng/shared/widgets/qw_snackbar.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 工具面板
 ///
@@ -343,7 +342,7 @@ class _ToolsPanelState extends ConsumerState<ToolsPanel> {
                 ),
               ),
               // 右侧箭头
-              Icon(Icons.chevron_right_rounded, size: 20, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+              Icon(Icons.chevron_right_rounded, size: 20, color: colorScheme.onSurfaceVariant),
             ],
           ),
         ),

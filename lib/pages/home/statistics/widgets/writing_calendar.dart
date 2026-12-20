@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/services/writing_stats_service.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/core/utils/word_count_utils.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 码字日历
 ///
@@ -168,7 +167,7 @@ class WritingCalendar extends StatelessWidget {
                 Icon(
                   Icons.edit_calendar_outlined,
                   size: 12,
-                  color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                  color: colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 4),
                 Expanded(

@@ -7,7 +7,6 @@ import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_contest_works_page.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_cover_image.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_user_events_page.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 小说赛事总览
 ///
@@ -1007,7 +1006,7 @@ class _KakuyomuContestPageState extends State<KakuyomuContestPage> {
                     Icon(
                       Icons.chevron_right_rounded,
                       size: 20,
-                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ],
                 ),
@@ -1130,7 +1129,7 @@ class _KakuyomuContestPageState extends State<KakuyomuContestPage> {
             Icon(
               Icons.cloud_off_rounded,
               size: 40,
-              color: context.iconTintOr(colorScheme.onSurfaceVariant),
+              color: colorScheme.onSurfaceVariant,
             ),
             const SizedBox(height: 12),
             Text(
@@ -1233,7 +1232,7 @@ class _ClosedYearHeaderDelegate extends SliverPersistentHeaderDelegate {
               Icon(
                 collapsed ? Icons.expand_more_rounded : Icons.expand_less_rounded,
                 size: 18,
-                color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                color: colorScheme.onSurfaceVariant,
               ),
             ],
           ),

@@ -9,7 +9,6 @@ import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_cover_image.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_publication_detail_page.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 书籍化作品列表
 ///
@@ -1094,7 +1093,7 @@ class _KakuyomuPublicationPageState extends State<KakuyomuPublicationPage> {
               child: Icon(
                 Icons.close_rounded,
                 size: 14,
-                color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                color: colorScheme.onSurfaceVariant,
               ),
             ),
           ),
@@ -1900,7 +1899,7 @@ class _KakuyomuPublicationPageState extends State<KakuyomuPublicationPage> {
               child: Icon(
                 Icons.chevron_right_rounded,
                 size: 20,
-                color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                color: colorScheme.onSurfaceVariant,
               ),
             ),
           ],

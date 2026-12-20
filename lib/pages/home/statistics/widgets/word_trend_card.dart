@@ -6,7 +6,6 @@ import 'package:yunmeng/shared/widgets/widgets.dart';
 
 import 'stats_bar_chart.dart';
 import 'stats_line_chart.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 字数趋势卡片
 ///
@@ -82,7 +81,7 @@ class WordTrendCard extends StatelessWidget {
                     child: Icon(
                       Icons.info_outline_rounded,
                       size: 14,
-                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],

@@ -517,15 +517,6 @@ class SettingsService {
     return updateSettings(newSettings);
   }
 
-  /// 界面图标颜色（null 表示跟随当前配色方案）
-  String? get uiIconColor => _settings.uiIconColor;
-
-  /// 更新界面图标颜色，[colorHex] 为 null 表示恢复跟随配色方案
-  Future<bool> updateUiIconColor(String? colorHex) async {
-    final newSettings = _settings.copyWith(uiIconColor: colorHex);
-    return updateSettings(newSettings);
-  }
-
   // ================= 布局设置相关（右侧边栏 - 布局设置面板）=================
 
   /// 获取是否显示章节标题

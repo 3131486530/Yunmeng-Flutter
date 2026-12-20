@@ -5,7 +5,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/settings_controller.dart';
 import 'package:yunmeng/core/services/settings_service.dart';
 import 'package:yunmeng/shared/widgets/qw_switch.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 大纲编辑器布局设置卡片
 ///
@@ -274,7 +273,7 @@ class OutlineEditorSettingsCard extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+            Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
             const SizedBox(width: 6),
             Text(
               label,
@@ -337,7 +336,7 @@ class OutlineEditorSettingsCard extends StatelessWidget {
 
     return Row(
       children: [
-        Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+        Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
         const SizedBox(width: 6),
         Expanded(
           child: Text(

@@ -2,22 +2,20 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/theme_controller.dart';
+import 'package:yunmeng/core/theme/custom_theme.dart';
 import 'package:yunmeng/core/providers/riverpod/font_service_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/settings_controller.dart';
 import 'package:yunmeng/core/services/font_service.dart';
 import 'package:yunmeng/core/services/settings_service.dart';
-import 'package:yunmeng/core/utils/bottom_overlay.dart';
-import 'package:yunmeng/core/utils/color_utils.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
-import 'package:yunmeng/pages/home/settings/custom_theme_list.dart';
+import 'package:yunmeng/pages/home/settings/key_color_section.dart';
 import 'package:yunmeng/pages/home/settings/setting_widgets.dart';
 import 'package:yunmeng/shared/dialogs/color_picker_dialog.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 外观设置分组
 ///
-/// 应用只提供浅色模式，包含配色方案、界面字体、界面字号与界面文字颜色
+/// 应用只提供浅色模式，包含自定义颜色、界面字体、界面字号与界面文字颜色
 class AppearanceSection extends ConsumerWidget {
   const AppearanceSection({super.key});
 
@@ -29,7 +27,7 @@ class AppearanceSection extends ConsumerWidget {
       title: '外观',
       children: [
         _buildSummaryTile(context, themeProvider),
-        _buildThemeTile(context, themeProvider),
+        const KeyColorSection(),
         // 界面字体：无法枚举系统字体，改为弹窗选择字体文件
         _buildAppFontTile(context, themeProvider),
         _buildAppFontSizeTile(themeProvider),
@@ -41,7 +39,7 @@ class AppearanceSection extends ConsumerWidget {
 
   /// 当前外观摘要
   ///
-  /// 把配色方案、界面字号与界面字体合成一句话，
+  /// 把自定义颜色、界面字号与界面字体合成一句话，
   /// 用户不逐项展开弹窗也能确认当前观感，也让「恢复默认外观」前有对照。
   Widget _buildSummaryTile(
     BuildContext context,
@@ -51,11 +49,10 @@ class AppearanceSection extends ConsumerWidget {
       builder: (context, ref, _) {
         ref.watch(settingsProvider.select((state) => state.revision));
 
-        final String paletteName =
-            themeProvider.activeCustomTheme?.name ?? '默认配色';
+        final int colorCount = countCustomKeyColors(themeProvider);
         final int percent = (themeProvider.appFontScale * 100).round();
         final List<String> parts = [
-          paletteName,
+          colorCount == 0 ? '默认颜色' : '自定义配色 $colorCount/10',
           '字号 $percent%',
           '字体 ${_currentAppFontLabel(themeProvider)}',
         ];
@@ -81,7 +78,7 @@ class AppearanceSection extends ConsumerWidget {
 
         // 全部外观项都处于出厂值时禁用入口，避免点了没有任何反应
         final bool isDefault =
-            themeProvider.activeCustomTheme == null &&
+            countCustomKeyColors(themeProvider) == 0 &&
                 themeProvider.appFontFamily == null &&
                 (themeProvider.appFontScale - defaultAppFontScale).abs() < 0.001 &&
                 settingsService.uiFontColorLight == null &&
@@ -89,7 +86,7 @@ class AppearanceSection extends ConsumerWidget {
 
         // 逐项列出真正偏离默认值的外观项，弹窗里点名实际影响范围
         final List<String> affected = <String>[
-          if (themeProvider.activeCustomTheme != null) '配色方案',
+          if (countCustomKeyColors(themeProvider) > 0) '自定义配色',
           if (themeProvider.appFontFamily != null) '界面字体',
           if ((themeProvider.appFontScale - defaultAppFontScale).abs() >= 0.001)
             '界面字号',
@@ -102,7 +99,7 @@ class AppearanceSection extends ConsumerWidget {
           icon: Icons.settings_backup_restore,
           title: '恢复默认外观',
           subtitle: isDefault
-              ? '当前已是默认外观：默认配色与默认字体字号'
+              ? '当前已是默认外观：默认颜色与默认字体字号'
               : '将重置 ${affected.length} 项：${affected.join('、')}',
           accentColor: Theme.of(context).colorScheme.error,
           enabled: !isDefault,
@@ -137,8 +134,8 @@ class AppearanceSection extends ConsumerWidget {
       cancelText: '取消',
       onConfirm: () async {
         final settingsService = SettingsService.instance;
-        // 顺序要求：先清除配色方案，再还原字体字号，避免界面短暂停留在自定义配色上
-        await themeProvider.setActiveCustomTheme(null);
+        // 顺序要求：先清除自定义颜色，再还原字体字号，避免界面短暂停留在自定义配色上
+        await _clearCustomColors(themeProvider);
         await themeProvider.setAppFontFamily(null);
         await themeProvider.setAppFontScale(AppearanceSection.defaultAppFontScale);
         await settingsService.updateUiFontColorLight(null);
@@ -149,61 +146,25 @@ class AppearanceSection extends ConsumerWidget {
     );
   }
 
+  /// 清除自定义颜色：清空承载主题的关键色并回落内置配色
+  Future<void> _clearCustomColors(ThemeHandle handle) async {
+    CustomTheme? target;
+    for (final CustomTheme theme in handle.customThemes) {
+      if (theme.id == customColorThemeId) {
+        target = theme;
+        break;
+      }
+    }
+    if (target != null) {
+      await handle.updateCustomTheme(target.copyWith(light: KeyColors.empty));
+    }
+    if (handle.activeCustomThemeId == customColorThemeId) {
+      await handle.setActiveCustomTheme(null);
+    }
+  }
+
   /// 界面字号的默认缩放倍数（与应用配置默认值保持一致）
   static const double defaultAppFontScale = 1.2;
-
-  /// 构建配色方案选择项
-  Widget _buildThemeTile(BuildContext context, ThemeHandle themeProvider) {
-    final String subtitle =
-        themeProvider.activeCustomTheme?.name ?? '默认配色';
-
-    return SettingTile(
-      icon: Icons.palette_outlined,
-      title: '配色方案',
-      subtitle: subtitle,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _buildPaletteDots(context),
-          const SizedBox(width: 6),
-          const Icon(Icons.chevron_right, size: 20),
-        ],
-      ),
-      onTap: () => _showThemeDialog(context, themeProvider),
-    );
-  }
-
-  /// 主题项右侧的配色色板
-  ///
-  /// 直接取自当前生效的 ColorScheme，用「背景 / 主色 / 强调 / 文字」四个色点
-  /// 直观展示配色，避免只靠名称判断当前观感。
-  Widget _buildPaletteDots(BuildContext context) {
-    final ColorScheme scheme = Theme.of(context).colorScheme;
-    final List<Color> dots = [
-      scheme.surface,
-      scheme.primary,
-      scheme.secondary,
-      scheme.onSurface,
-    ];
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        for (int i = 0; i < dots.length; i++)
-          Container(
-            width: 12,
-            height: 12,
-            margin: EdgeInsets.only(left: i == 0 ? 0 : 3),
-            decoration: BoxDecoration(
-              color: dots[i],
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: scheme.outlineVariant.withValues(alpha: 0.8),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
 
   /// 构建应用界面字体选择项
   ///
@@ -289,19 +250,6 @@ class AppearanceSection extends ConsumerWidget {
     );
   }
 
-  /// 显示配色选择对话框
-  void _showThemeDialog(BuildContext context, ThemeHandle themeProvider) {
-    showDialogBase(
-      context: context,
-      title: '配色方案',
-      width: 400,
-      height: 600,
-      adaptiveHeight: true,
-      borderRadius: 18,
-      titleFontSize: 15,
-      content: const _ThemePickerContent(),
-    );
-  }
 }
 
 /// 界面字体选择对话框的内容区域
@@ -584,68 +532,6 @@ class _FontFileTile extends StatelessWidget {
   }
 }
 
-/// 配色选择对话框的内容区域
-///
-/// 应用只提供浅色模式，这里只展示并管理配色方案。
-class _ThemePickerContent extends ConsumerWidget {
-  const _ThemePickerContent();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final themeProvider = themeHandle(ref);
-    final String paletteLabel = themeProvider.activeCustomTheme?.name ?? '默认配色';
-
-    return SingleChildScrollView(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 当前生效状态摘要：展示当前配色方案
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: colorScheme.primary.withValues(alpha: 0.06),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.palette_outlined, size: 16, color: colorScheme.primary),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '当前配色：$paletteLabel',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.bodySmall?.copyWith(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // 自定义主题区域
-            const SizedBox(height: 14),
-            Text(
-              '选择下方配色即可切换界面配色，应用固定使用浅色模式。',
-              style: context.bodySmall?.copyWith(
-                fontSize: 12,
-                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8),
-              ),
-            ),
-            const CustomThemeSection(),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// 界面字体颜色设置项
 ///
 /// 默认跟随主题文字颜色；自定义后单独作用于应用界面文字
@@ -741,7 +627,7 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
-                leading: Icon(Icons.palette_outlined, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+                leading: Icon(Icons.palette_outlined, color: colorScheme.onSurfaceVariant),
                 title: const Text('跟随主题'),
                 subtitle: const Text('使用当前主题的文字颜色'),
                 trailing: currentHex == null || currentHex.isEmpty
@@ -755,7 +641,7 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
                 },
               ),
               ListTile(
-                leading: Icon(Icons.colorize_outlined, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+                leading: Icon(Icons.colorize_outlined, color: colorScheme.onSurfaceVariant),
                 title: const Text('自定义颜色'),
                 subtitle: const Text('从调色板中选择界面文字颜色'),
                 onTap: () async {

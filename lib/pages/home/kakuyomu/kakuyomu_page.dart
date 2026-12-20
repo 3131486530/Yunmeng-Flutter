@@ -10,7 +10,6 @@ import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_status_badge.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_work_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// カクヨム（kakuyomu.jp）入口页
 ///
@@ -496,7 +495,7 @@ class _KakuyomuPageState extends ConsumerState<KakuyomuPage> {
               child: Icon(
                 Icons.close_rounded,
                 size: 14,
-                color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                color: colorScheme.onSurfaceVariant,
               ),
             ),
           ),

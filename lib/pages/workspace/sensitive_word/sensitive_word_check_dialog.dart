@@ -10,7 +10,6 @@ import 'package:yunmeng/pages/workspace/sensitive_word/widgets/sensitive_word_ed
 import 'package:yunmeng/shared/dialogs/color_picker_dialog.dart';
 import 'package:yunmeng/shared/widgets/qw_dialogs.dart';
 import 'package:yunmeng/shared/widgets/qw_switch.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 显示敏感词弹窗
 ///
@@ -215,7 +214,7 @@ class _SensitiveWordCheckDialogState
                     Icon(
                       Icons.palette_outlined,
                       size: 16,
-                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                     const SizedBox(width: 4),
                     Container(

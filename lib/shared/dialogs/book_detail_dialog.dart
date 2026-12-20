@@ -5,7 +5,6 @@ import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/core/utils/word_count_utils.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
 import 'package:yunmeng/core/data/drift_store.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 显示作品详情弹窗
 ///
@@ -380,7 +379,7 @@ class _StatCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(icon, size: 16, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+              Icon(icon, size: 16, color: colorScheme.onSurfaceVariant),
               const SizedBox(width: 6),
               Text(
                 label,
@@ -439,7 +438,7 @@ class _InfoRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+        Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
         const SizedBox(width: 8),
         Text(
           label,

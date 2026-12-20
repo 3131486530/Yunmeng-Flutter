@@ -5,7 +5,6 @@ import 'package:yunmeng/core/utils/word_count_utils.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
 
 import 'stats_line_chart.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 速度与时长卡片
 ///
@@ -77,7 +76,7 @@ class SpeedDurationCard extends StatelessWidget {
                     child: Icon(
                       Icons.info_outline_rounded,
                       size: 14,
-                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],

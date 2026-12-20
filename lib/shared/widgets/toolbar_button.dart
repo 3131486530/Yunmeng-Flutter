@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
 
 /// 工具栏按钮组件
@@ -75,7 +74,7 @@ class SmallToolbarButton extends StatelessWidget {
             child: Icon(
               icon,
               size: iconSize,
-              color: context.iconTintOr(iconColor ?? colorScheme.onSurfaceVariant),
+              color: iconColor ?? colorScheme.onSurfaceVariant,
             ),
           ),
         ),
@@ -137,7 +136,7 @@ class LargeToolbarButton extends StatelessWidget {
                 Icon(
                   icon,
                   size: iconSize,
-                  color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                  color: colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(height: 4),
                 Text(label, style: context.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant)),
@@ -272,8 +271,8 @@ class _ToggleToolButtonState extends State<ToggleToolButton> {
               // 仅通过图标颜色区分状态，不绘制常驻背景
               color: selected
                   ? (widget.selectedColor ?? colorScheme.primary)
-                  : context.iconTintOr(
-                      widget.unselectedColor ?? colorScheme.onSurfaceVariant),
+                  : 
+                      widget.unselectedColor ?? colorScheme.onSurfaceVariant,
             ),
           ),
         ),
@@ -323,7 +322,7 @@ class ColorToolButton extends StatelessWidget {
                 Icon(
                   Icons.format_color_text_rounded,
                   size: 18,
-                  color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                  color: colorScheme.onSurfaceVariant,
                 ),
                 // 颜色指示条（显示当前选中的颜色）
                 Positioned(
@@ -410,7 +409,7 @@ class ToggleLargeToolbarButton extends StatelessWidget {
                   // 选中时图标颜色变化
                   color: isSelected
                       ? colorScheme.primary
-                      : context.iconTintOr(colorScheme.onSurfaceVariant),
+                      : colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(height: 4),
                 Text(

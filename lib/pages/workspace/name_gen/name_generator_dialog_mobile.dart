@@ -16,7 +16,6 @@ import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/pages/workspace/name_gen/widgets/name_dictionary_editor_dialog.dart';
 import 'package:yunmeng/pages/workspace/name_gen/widgets/name_dictionary_sheet.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 结果标签之间的间距
 const double _chipGap = 8;
@@ -445,7 +444,7 @@ class _MobileNameGeneratorDialogState extends ConsumerState<_MobileNameGenerator
                 style: context.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
               ),
               const SizedBox(width: 4),
-              Icon(Icons.chevron_right, size: 20, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+              Icon(Icons.chevron_right, size: 20, color: colorScheme.onSurfaceVariant),
             ],
           ),
         ),

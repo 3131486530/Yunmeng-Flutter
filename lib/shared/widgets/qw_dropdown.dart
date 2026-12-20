@@ -1,6 +1,5 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 下拉框选项数据结构
 class DropdownItem {
@@ -172,7 +171,7 @@ class _CustomDropdownState extends State<CustomDropdown> {
                         child: Icon(
                           Icons.arrow_drop_down,
                           size: 18,
-                          color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                          color: colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ],

@@ -2,7 +2,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/services/writing_stats_service.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/core/utils/word_count_utils.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 今日数据卡片
 ///
@@ -289,7 +288,7 @@ class TodayStatsCard extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+          Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
           // 图标与标签间距收紧，避免图标与文字显得松散
           const SizedBox(width: 6),
           Text(label, style: context.labelMedium?.copyWith(color: colorScheme.onSurfaceVariant)),

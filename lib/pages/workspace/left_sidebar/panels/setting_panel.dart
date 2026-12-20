@@ -21,7 +21,6 @@ import '../widgets/contents_row_metrics.dart';
 import '../widgets/contents_sortable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 设定面板
 ///
@@ -1725,11 +1724,11 @@ class _SettingPanelState extends ConsumerState<SettingPanel>
                 AnimatedRotation(
                   turns: isExpanded ? 0.25 : 0,
                   duration: Duration.zero,
-                  child: Icon(Icons.chevron_right_rounded, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+                  child: Icon(Icons.chevron_right_rounded, size: 18, color: colorScheme.onSurfaceVariant),
                 ),
                 const SizedBox(width: 4),
                 // 分组图标
-                Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+                Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
                 const SizedBox(width: 8),
                 // 分组名称
                 Expanded(

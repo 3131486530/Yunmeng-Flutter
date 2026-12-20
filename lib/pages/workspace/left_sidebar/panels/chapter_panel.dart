@@ -25,7 +25,6 @@ import '../widgets/contents_top_bar.dart';
 import '../widgets/contents_sortable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 
 /// 章节目录面板
@@ -1743,7 +1742,7 @@ class _ChapterPanelState extends ConsumerState<ChapterPanel>
                   child: Icon(
                     Icons.chevron_right_rounded,
                     size: 18,
-                    color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                    color: colorScheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(width: 4),
@@ -1751,7 +1750,7 @@ class _ChapterPanelState extends ConsumerState<ChapterPanel>
                 Icon(
                   icon,
                   size: 18,
-                  color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                  color: colorScheme.onSurfaceVariant,
                 ),
                 const SizedBox(width: 8),
                 // 分卷名称

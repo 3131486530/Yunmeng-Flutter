@@ -7,7 +7,6 @@ import 'package:yunmeng/core/services/cloud_sync/sync_conflict_resolver.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_models.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 可以按图片方式预览的扩展名
 const Set<String> _imageExtensions = {
@@ -360,7 +359,7 @@ class _ConflictItem extends StatelessWidget {
               Icon(
                 Icons.chevron_right,
                 size: 20,
-                color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                color: colorScheme.onSurfaceVariant,
               ),
             ],
           ),

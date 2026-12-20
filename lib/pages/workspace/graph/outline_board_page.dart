@@ -10,7 +10,6 @@ import 'package:yunmeng/core/utils/outline_board_layout.dart';
 import 'package:yunmeng/shared/dialogs/board_node_detail_card.dart';
 
 import 'widgets/graph_canvas_painter.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 大纲的只读白板
 ///
@@ -455,7 +454,7 @@ class _OutlineBoardNodeCard extends StatelessWidget {
               child: Icon(
                 Icons.visibility_outlined,
                 size: 11,
-                color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                color: colorScheme.onSurfaceVariant,
               ),
             ),
           ),

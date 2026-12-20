@@ -1,7 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 今日概览中的单项指标
 class OverviewMetric {
@@ -75,7 +74,7 @@ class TodayOverviewCard extends StatelessWidget {
                     child: Icon(
                       Icons.info_outline_rounded,
                       size: 14,
-                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],

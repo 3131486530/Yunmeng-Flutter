@@ -12,7 +12,6 @@ import 'panels/history_panel.dart';
 import 'panels/tools_panel.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 工作台右侧边栏
 ///
@@ -232,7 +231,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
                     child: Icon(
                       Icons.refresh_rounded,
                       size: 18,
-                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ),
@@ -304,7 +303,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
               child: Icon(
                 Icons.close_rounded,
                 size: 18,
-                color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                color: colorScheme.onSurfaceVariant,
               ),
             ),
           ),
@@ -391,7 +390,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
                 child: Icon(
                   Icons.visibility_outlined,
                   size: 16,
-                  color: context.iconTintOr(colorScheme.onSurfaceVariant),
+                  color: colorScheme.onSurfaceVariant,
                 ),
               ),
             ),

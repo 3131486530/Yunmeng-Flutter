@@ -7,7 +7,6 @@ import 'package:yunmeng/core/utils/outline_html_codec.dart';
 import 'package:yunmeng/core/utils/outline_markdown_codec.dart';
 import 'package:yunmeng/shared/widgets/qw_dialogs.dart';
 import 'package:yunmeng/shared/widgets/qw_text_field.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 大纲关联目标选择弹窗
 ///
@@ -277,7 +276,7 @@ class _OutlineLinkDialogState extends State<OutlineLinkDialog> {
             fontSize: 13,
             color: colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
           ),
-          prefixIcon: Icon(Icons.search, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+          prefixIcon: Icon(Icons.search, size: 18, color: colorScheme.onSurfaceVariant),
           prefixIconConstraints: const BoxConstraints(minWidth: 34, minHeight: 34),
           filled: true,
           fillColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),

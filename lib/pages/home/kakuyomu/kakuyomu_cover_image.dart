@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/services/kakuyomu/kakuyomu_cover_cache.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 封面统一降到站点 CDN 的 500 宽规格
 ///
@@ -134,7 +133,7 @@ class _KakuyomuCoverImageState extends State<KakuyomuCoverImage> {
         alignment: Alignment.center,
         child: Icon(
           Icons.menu_book_outlined,
-          color: context.iconTintOr(colorScheme.onSurfaceVariant),
+          color: colorScheme.onSurfaceVariant,
         ),
       );
     }
@@ -190,7 +189,7 @@ class _KakuyomuCoverImageState extends State<KakuyomuCoverImage> {
           Icon(
             Icons.refresh_rounded,
             size: 18,
-            color: context.iconTintOr(colorScheme.onSurfaceVariant),
+            color: colorScheme.onSurfaceVariant,
           ),
           const SizedBox(height: 2),
           Text(

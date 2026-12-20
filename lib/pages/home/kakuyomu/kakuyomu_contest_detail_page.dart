@@ -5,7 +5,6 @@ import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_contest_works_page.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_cover_image.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 赛事要项
 ///
@@ -473,7 +472,7 @@ class _KakuyomuContestDetailPageState extends State<KakuyomuContestDetailPage> {
             Icon(
               Icons.cloud_off_rounded,
               size: 40,
-              color: context.iconTintOr(colorScheme.onSurfaceVariant),
+              color: colorScheme.onSurfaceVariant,
             ),
             const SizedBox(height: 12),
             Text(

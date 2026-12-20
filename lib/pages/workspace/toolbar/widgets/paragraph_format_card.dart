@@ -10,7 +10,6 @@ import 'package:yunmeng/shared/widgets/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/settings_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
-import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 段落整理的执行结果
 enum ParagraphFormatResult {
@@ -390,7 +389,7 @@ class _ParagraphFormatCardState extends State<ParagraphFormatCard> {
     final colorScheme = Theme.of(context).colorScheme;
     return Row(
       children: [
-        Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
+        Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
         const SizedBox(width: 6),
         Expanded(
           child: Text(
