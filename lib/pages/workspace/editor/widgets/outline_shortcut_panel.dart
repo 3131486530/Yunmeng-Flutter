@@ -75,14 +75,14 @@ class OutlineShortcutPanel extends StatelessWidget {
           const SizedBox(width: 8),
           Text('快捷键', style: context.titleSmall?.copyWith(fontWeight: FontWeight.w600)),
           const Spacer(),
-          _buildCloseButton(),
+          _buildCloseButton(context),
         ],
       ),
     );
   }
 
   /// 构建关闭按钮
-  Widget _buildCloseButton() {
+  Widget _buildCloseButton(BuildContext context) {
     return SizedBox(
       width: 28,
       height: 28,

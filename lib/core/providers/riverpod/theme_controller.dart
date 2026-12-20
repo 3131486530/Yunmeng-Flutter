@@ -194,16 +194,15 @@ class ThemeController extends Notifier<ThemeState> {
     final String? hex = state.uiIconColor;
     if (hex == null || hex.isEmpty) return base;
     final Color color = ColorUtils.parseHex(hex);
-    final AppBarTheme appBar = base.appBarTheme;
-    final BottomNavigationBarThemeData bottomNav = base.bottomNavigationBarTheme;
+      final BottomNavigationBarThemeData bottomNav = base.bottomNavigationBarTheme;
     final IconThemeData tinted = IconThemeData(color: color);
     return base.copyWith(
       iconTheme: base.iconTheme.copyWith(color: color),
       primaryIconTheme: base.primaryIconTheme.copyWith(color: color),
-      appBarTheme: appBar.copyWith(
-        iconTheme: (appBar.iconTheme ?? const IconThemeData()).copyWith(color: color),
+      appBarTheme: base.appBarTheme.copyWith(
+        iconTheme: (base.appBarTheme.iconTheme ?? const IconThemeData()).copyWith(color: color),
         actionsIconTheme:
-            (appBar.actionsIconTheme ?? const IconThemeData()).copyWith(color: color),
+            (base.appBarTheme.actionsIconTheme ?? const IconThemeData()).copyWith(color: color),
       ),
       listTileTheme: base.listTileTheme.copyWith(iconColor: color),
       navigationBarTheme: base.navigationBarTheme.copyWith(

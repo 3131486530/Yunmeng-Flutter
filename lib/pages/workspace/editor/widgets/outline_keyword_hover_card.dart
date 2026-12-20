@@ -179,7 +179,7 @@ class OutlineKeywordHoverCard extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _buildHeader(colorScheme),
+                  _buildHeader(context, colorScheme),
                   Flexible(child: _buildChildren(colorScheme)),
                   _buildHint(colorScheme),
                 ],
@@ -192,7 +192,7 @@ class OutlineKeywordHoverCard extends StatelessWidget {
   }
 
   /// 构建标题区：节点文本 + 所属设定项
-  Widget _buildHeader(ColorScheme colorScheme) {
+  Widget _buildHeader(BuildContext context, ColorScheme colorScheme) {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
       decoration: BoxDecoration(
