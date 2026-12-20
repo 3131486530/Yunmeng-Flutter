@@ -33,6 +33,12 @@ class WritingCalendar extends StatelessWidget {
   /// 每日字数目标（字），0 表示不设目标；达标日期在号数后显示勾选标记
   final int dailyWordGoal;
 
+  /// 是否嵌入外部卡片
+  ///
+  /// 统计页把日历与热力图合并到同一张卡片里用分段控件切换，
+  /// 此时由调用方提供卡片外壳，本组件不再自套 Card 与内边距。
+  final bool embedded;
+
   const WritingCalendar({
     required this.month,
     required this.calendarStats,
@@ -42,6 +48,7 @@ class WritingCalendar extends StatelessWidget {
     required this.onNextMonth,
     this.onBackToToday,
     this.dailyWordGoal = 0,
+    this.embedded = false,
     super.key,
   });
 
@@ -91,14 +98,10 @@ class WritingCalendar extends StatelessWidget {
     final canGoNext = month.year < today.year ||
         (month.year == today.year && month.month < today.month);
 
-    return Card(
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+    final Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
             // 月份导航
             Row(
               children: [
@@ -186,8 +189,16 @@ class WritingCalendar extends StatelessWidget {
                   ),
               ],
             ),
-          ],
-        ),
+      ],
+    );
+
+    if (embedded) return body;
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: body,
       ),
     );
   }

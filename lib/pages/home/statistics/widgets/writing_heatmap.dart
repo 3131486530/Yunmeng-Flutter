@@ -26,12 +26,19 @@ class WritingHeatmap extends StatelessWidget {
   /// 展示的周数（默认 53 周，约 12 个月）
   final int weeks;
 
+  /// 是否嵌入外部卡片
+  ///
+  /// 统计页把日历与热力图合并到同一张卡片里用分段控件切换，
+  /// 此时由调用方提供卡片外壳与标题，本组件只保留图例。
+  final bool embedded;
+
   const WritingHeatmap({
     required this.stats,
     required this.selectedDate,
     this.dailyWordGoal = 0,
     this.onDateSelected,
     this.weeks = 53,
+    this.embedded = false,
     super.key,
   });
 
@@ -40,6 +47,9 @@ class WritingHeatmap extends StatelessWidget {
 
   /// 格子间距
   static const double _gap = 3;
+
+  /// 星期标签（周一到周日，与日历表头一致）
+  static const List<String> _weekLabels = <String>['一', '二', '三', '四', '五', '六', '日'];
 
   @override
   Widget build(BuildContext context) {
@@ -76,15 +86,11 @@ class WritingHeatmap extends StatelessWidget {
       }
     }
 
-    return Card(
-      margin: EdgeInsets.zero,
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _buildHeader(context, colorScheme),
+    final Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+            _buildHeader(context, colorScheme, embedded: embedded),
             const SizedBox(height: 10),
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -136,29 +142,44 @@ class WritingHeatmap extends StatelessWidget {
               periodTotal: periodTotal,
               periodActiveDays: periodActiveDays,
             ),
-          ],
-        ),
+      ],
+    );
+
+    if (embedded) return body;
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: body,
       ),
     );
   }
 
   /// 标题行 + 图例
-  Widget _buildHeader(BuildContext context, ColorScheme colorScheme) {
+  Widget _buildHeader(
+    BuildContext context,
+    ColorScheme colorScheme, {
+    bool embedded = false,
+  }) {
     return Row(
       children: [
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            color: colorScheme.primary.withValues(alpha: 0.7),
-            shape: BoxShape.circle,
+        // 嵌入外部卡片时标题由调用方提供，这里只留图例
+        if (!embedded) ...[
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: colorScheme.primary.withValues(alpha: 0.7),
+              shape: BoxShape.circle,
+            ),
           ),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          '码字热力图',
-          style: context.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-        ),
+          const SizedBox(width: 6),
+          Text(
+            '码字热力图',
+            style: context.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+          ),
+        ],
         const Spacer(),
         Text(
           '少',
@@ -190,7 +211,7 @@ class WritingHeatmap extends StatelessWidget {
     );
   }
 
-  /// 左侧星期标签：只标一、三、五，避免七行文字挤在一起
+  /// 左侧星期标签：周一到周日全部标出，与日历表头保持一致
   Widget _buildWeekLabels(BuildContext context, ColorScheme colorScheme) {
     final double rowHeight = _cell + _gap;
     return Column(
@@ -204,13 +225,7 @@ class WritingHeatmap extends StatelessWidget {
             child: Align(
               alignment: Alignment.centerRight,
               child: Text(
-                weekday == 0
-                    ? '一'
-                    : weekday == 2
-                        ? '三'
-                        : weekday == 4
-                            ? '五'
-                            : '',
+                _weekLabels[weekday],
                 style: context.labelSmall?.copyWith(
                   fontSize: 9,
                   color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8),

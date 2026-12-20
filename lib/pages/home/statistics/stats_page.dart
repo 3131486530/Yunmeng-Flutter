@@ -22,6 +22,12 @@ class StatsPage extends ConsumerStatefulWidget {
 
 class _StatsPageState extends ConsumerState<StatsPage>
     with WidgetsBindingObserver {
+  /// 日历区域的展示方式：0 = 日历，1 = 热力图
+  ///
+  /// 两者都是"按天看码字强弱"的视图，合并到同一张卡片里切换，
+  /// 避免同屏出现两张时间维度重复的大卡片。
+  int _dayViewIndex = 0;
+
   @override
   void initState() {
     super.initState();
@@ -152,27 +158,8 @@ class _StatsPageState extends ConsumerState<StatsPage>
         ],
         const SizedBox(height: 12),
 
-        // 码字日历
-        WritingCalendar(
-          month: stats.calendarMonth,
-          calendarStats: stats.calendarStats,
-          selectedDate: stats.selectedDate,
-          onDateSelected: (date) => ref.read(writingStatsProvider.notifier).setSelectedDate(date),
-          onPreviousMonth: () => ref.read(writingStatsProvider.notifier).changeCalendarMonth(-1),
-          onNextMonth: () => ref.read(writingStatsProvider.notifier).changeCalendarMonth(1),
-          onBackToToday: () => ref.read(writingStatsProvider.notifier).backToToday(),
-          dailyWordGoal: stats.dailyWordGoal,
-        ),
-        const SizedBox(height: 12),
-
-        // 码字热力图：按周为列、星期为行，可横向滑动查看近一年
-        WritingHeatmap(
-          stats: stats.heatmapStats,
-          selectedDate: stats.selectedDate,
-          dailyWordGoal: stats.dailyWordGoal,
-          onDateSelected: (date) =>
-              ref.read(writingStatsProvider.notifier).setSelectedDate(date),
-        ),
+        // 码字日历 / 热力图：同一张卡片，标题右侧分段切换
+        _buildDayViewCard(stats),
         const SizedBox(height: 20),
 
         // 本周/本月切换
@@ -247,6 +234,70 @@ class _StatsPageState extends ConsumerState<StatsPage>
               )
             : const Icon(Icons.refresh_rounded),
         onPressed: isLoading ? null : () => ref.read(writingStatsProvider.notifier).refresh(),
+      ),
+    );
+  }
+
+  /// 构建日历 / 热力图卡片
+  ///
+  /// 日历看单月明细（带号数与达标勾），热力图看近一年的连续节奏，
+  /// 两者共用选中日期，切换时今日数据卡片跟随同一个日期。
+  Widget _buildDayViewCard(WritingStatsState stats) {
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Text(
+                  '码字日历',
+                  style: context.titleMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const Spacer(),
+                SizedBox(
+                  width: 156,
+                  child: SegmentedControl(
+                    labels: const ['日历', '热力图'],
+                    selectedIndex: _dayViewIndex,
+                    onChanged: (index) => setState(() => _dayViewIndex = index),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (_dayViewIndex == 0)
+              WritingCalendar(
+                embedded: true,
+                month: stats.calendarMonth,
+                calendarStats: stats.calendarStats,
+                selectedDate: stats.selectedDate,
+                onDateSelected: (date) =>
+                    ref.read(writingStatsProvider.notifier).setSelectedDate(date),
+                onPreviousMonth: () =>
+                    ref.read(writingStatsProvider.notifier).changeCalendarMonth(-1),
+                onNextMonth: () =>
+                    ref.read(writingStatsProvider.notifier).changeCalendarMonth(1),
+                onBackToToday: () =>
+                    ref.read(writingStatsProvider.notifier).backToToday(),
+                dailyWordGoal: stats.dailyWordGoal,
+              )
+            else
+              WritingHeatmap(
+                embedded: true,
+                stats: stats.heatmapStats,
+                selectedDate: stats.selectedDate,
+                dailyWordGoal: stats.dailyWordGoal,
+                onDateSelected: (date) =>
+                    ref.read(writingStatsProvider.notifier).setSelectedDate(date),
+              ),
+          ],
+        ),
       ),
     );
   }
