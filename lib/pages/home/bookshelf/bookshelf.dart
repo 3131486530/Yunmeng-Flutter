@@ -3,7 +3,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/providers/riverpod/bookshelf_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/cloud_sync_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/home_state_controller.dart';
-import 'package:yunmeng/core/providers/riverpod/update_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/writing_stats_controller.dart';
 import 'package:yunmeng/shared/dialogs/integrity_check_dialog.dart';
 import 'widgets/widgets.dart';
@@ -117,14 +116,12 @@ class _BookshelfPageState extends ConsumerState<BookshelfPage> {
 /// 书架右上角的快捷入口
 ///
 /// 统计与设置不再占用底部导航：统计在左、设置在右；
-/// 启动检查发现有新版本时，在设置图标上叠加红点提示
+/// 更新提示只在设置页的「检查更新」入口内触发，图标上不再叠加红点
 class _BookshelfCornerBar extends ConsumerWidget {
   const _BookshelfCornerBar();
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bool hasUpdate = ref.watch(updateProvider).hasUpdate;
-
     return Padding(
       padding: const EdgeInsets.only(top: 4, right: 12),
       child: Row(
@@ -142,7 +139,6 @@ class _BookshelfCornerBar extends ConsumerWidget {
             context,
             icon: HomePageEnum.settings.icon,
             tooltip: HomePageEnum.settings.title,
-            showUpdateDot: hasUpdate,
             onPressed: () =>
                 ref.read(homeStateProvider.notifier).setPage(HomePageEnum.settings),
           ),
@@ -157,18 +153,13 @@ class _BookshelfCornerBar extends ConsumerWidget {
     required IconData icon,
     required String tooltip,
     required VoidCallback onPressed,
-    bool showUpdateDot = false,
   }) {
     final Color color = Theme.of(context).colorScheme.onSurfaceVariant;
     return IconButton(
       tooltip: tooltip,
       padding: EdgeInsets.zero,
       visualDensity: VisualDensity.compact,
-      icon: Badge(
-        isLabelVisible: showUpdateDot,
-        smallSize: 8,
-        child: Icon(icon, size: 22, color: color),
-      ),
+      icon: Icon(icon, size: 22, color: color),
       onPressed: onPressed,
     );
   }

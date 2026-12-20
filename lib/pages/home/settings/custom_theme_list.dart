@@ -12,7 +12,7 @@ import 'package:uuid/uuid.dart';
 
 /// 主题弹窗中的配色方案区域
 ///
-/// 展示默认配色、内置主题预设与已保存的自定义主题，
+/// 默认配色、内置主题预设与已保存的自定义主题以三列格子铺排，
 /// 支持选中，自定义主题额外支持新建、编辑配色、重命名与删除，
 /// 内置方案（默认配色与内置主题预设）不可编辑、不可删除
 class CustomThemeSection extends ConsumerWidget {
@@ -50,39 +50,53 @@ class CustomThemeSection extends ConsumerWidget {
             ],
           ),
         ),
-        // 默认配色项，用于取消激活其它配色方案
-        // 预览点左半示意浅色主色、右半示意深色主色
-        _ThemeEntry(
-          name: '默认配色',
-          previewColors: [ThemePalette.light.primary, ThemePalette.dark.primary],
-          selected: themeProvider.activeCustomThemeId == null,
-          onTap: () => themeProvider.setActiveCustomTheme(null),
+        // 配色格子：默认配色、内置预设与自定义主题统一以三列格子铺排
+        GridView.count(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.zero,
+          crossAxisCount: 3,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 0.9,
+          children: [
+            // 默认配色格：用于取消激活其它配色方案
+            _ThemeEntry(
+              name: '默认配色',
+              previewColors: [
+                ThemePalette.light.primary,
+                ThemePalette.dark.primary,
+              ],
+              selected: themeProvider.activeCustomThemeId == null,
+              onTap: () => themeProvider.setActiveCustomTheme(null),
+            ),
+            // 内置主题预设，不可编辑、不可删除，可复制为自定义主题后调整
+            for (final theme in BuiltinThemes.all)
+              _ThemeEntry(
+                name: theme.name,
+                previewColors: _previewColors(theme),
+                selected: themeProvider.activeCustomThemeId == theme.id,
+                onTap: () => themeProvider.setActiveCustomTheme(theme.id),
+                trailing: _buildThemeMenu(themeProvider, theme, isCustom: false),
+              ),
+            // 已保存的自定义主题
+            for (final theme in customThemes)
+              _ThemeEntry(
+                name: theme.name,
+                previewColors: _previewColors(theme),
+                selected: themeProvider.activeCustomThemeId == theme.id,
+                onTap: () => themeProvider.setActiveCustomTheme(theme.id),
+                isCustom: true,
+                trailing: _buildThemeMenu(themeProvider, theme, isCustom: true),
+              ),
+          ],
         ),
-        // 内置主题预设，不可编辑、不可删除，可复制为自定义主题后调整
-        for (final theme in BuiltinThemes.all)
-          _ThemeEntry(
-            name: theme.name,
-            previewColors: _previewColors(theme),
-            selected: themeProvider.activeCustomThemeId == theme.id,
-            onTap: () => themeProvider.setActiveCustomTheme(theme.id),
-            trailing: _buildThemeMenu(themeProvider, theme, isCustom: false),
-          ),
-        // 已保存的自定义主题
-        for (final theme in customThemes)
-          _ThemeEntry(
-            name: theme.name,
-            previewColors: _previewColors(theme),
-            selected: themeProvider.activeCustomThemeId == theme.id,
-            onTap: () => themeProvider.setActiveCustomTheme(theme.id),
-            isCustom: true,
-            trailing: _buildThemeMenu(themeProvider, theme, isCustom: true),
-          ),
         // 空态引导：说明两种创建自定义配色的途径
         if (customThemes.isEmpty)
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
             child: Text(
-              '还没有自定义配色。可点上方「新建」，或用内置方案右侧菜单「复制为自定义主题」派生一份可编辑副本。',
+              '还没有自定义配色。可点上方「新建」，或点配色格右上角菜单「复制为自定义主题」派生一份可编辑副本。',
               style: context.bodySmall?.copyWith(
                 fontSize: 11,
                 height: 1.4,
@@ -109,7 +123,7 @@ class CustomThemeSection extends ConsumerWidget {
     ];
   }
 
-  /// 构建主题条目的操作菜单按钮
+  /// 构建配色格子右上角的操作菜单按钮
   ///
   /// [isCustom] 为 false 时表示内置预设，仅提供「复制为自定义主题」
   Widget _buildThemeMenu(
@@ -119,18 +133,34 @@ class CustomThemeSection extends ConsumerWidget {
   }) {
     // 借助 Builder 取得按钮自身的上下文，用于定位弹出菜单
     return Builder(
-      builder: (buttonContext) => IconButton(
-        icon: const Icon(Icons.more_horiz, size: 18),
-        tooltip: '更多操作',
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-        onPressed: () => _showThemeMenu(
-          buttonContext,
-          themeProvider,
-          theme,
-          isCustom: isCustom,
-        ),
-      ),
+      builder: (buttonContext) {
+        final colorScheme = Theme.of(buttonContext).colorScheme;
+        return Tooltip(
+          message: '更多操作',
+          waitDuration: const Duration(milliseconds: 500),
+          child: InkWell(
+            onTap: () => _showThemeMenu(
+              buttonContext,
+              themeProvider,
+              theme,
+              isCustom: isCustom,
+            ),
+            customBorder: const CircleBorder(),
+            child: Container(
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: colorScheme.surface.withValues(alpha: 0.86),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(
+                Icons.more_horiz,
+                size: 15,
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -308,11 +338,12 @@ class CustomThemeSection extends ConsumerWidget {
   }
 }
 
-/// 自定义主题区域中的单个条目
+/// 配色方案中的一个格子
 ///
-/// 左侧展示主色预览，选中时显示主色描边与勾选标记
+/// 上方色块左半示意浅色主色、右半示意深色主色，下方为配色名称；
+/// 选中时描边高亮并在左上角显示勾选标记，可操作的格子在右上角叠加菜单按钮。
 class _ThemeEntry extends StatelessWidget {
-  /// 主题名称
+  /// 配色名称
   final String name;
 
   /// 主色预览色，第 1 项为浅色主色、第 2 项为深色主色
@@ -324,10 +355,10 @@ class _ThemeEntry extends StatelessWidget {
   /// 点击回调
   final VoidCallback onTap;
 
-  /// 右侧附加控件（操作菜单）
+  /// 右上角叠加的附加控件（操作菜单）
   final Widget? trailing;
 
-  /// 是否为用户自定义主题（条目上显示「自定义」标记）
+  /// 是否为用户自定义配色（名称后显示标记点）
   final bool isCustom;
 
   const _ThemeEntry({
@@ -342,6 +373,12 @@ class _ThemeEntry extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final Color lightColor = previewColors.isNotEmpty
+        ? previewColors.first
+        : colorScheme.primary;
+    final Color darkColor = previewColors.length > 1
+        ? previewColors.last
+        : lightColor;
 
     return Material(
       color: Colors.transparent,
@@ -350,8 +387,6 @@ class _ThemeEntry extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         hoverColor: colorScheme.onSurface.withValues(alpha: 0.06),
         child: Container(
-          margin: const EdgeInsets.symmetric(vertical: 2),
-          padding: EdgeInsets.fromLTRB(12, 8, trailing != null ? 4 : 12, 8),
           decoration: BoxDecoration(
             color: selected
                 ? colorScheme.primary.withValues(alpha: 0.08)
@@ -360,94 +395,106 @@ class _ThemeEntry extends StatelessWidget {
             border: Border.all(
               color: selected
                   ? colorScheme.primary
-                  : colorScheme.outlineVariant.withValues(alpha: 0.5),
-              width: selected ? 1.5 : 1,
+                  : colorScheme.outlineVariant.withValues(alpha: 0.6),
+              width: selected ? 1.8 : 1,
             ),
           ),
-          // 固定行高，保证默认配色与自定义主题条目高度一致
-          child: SizedBox(
-            height: 32,
-            child: Row(
-              children: [
-                // 主色预览圆点：左半示意浅色主色、右半示意深色主色
-                Container(
-                  width: 20,
-                  height: 20,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: colorScheme.outlineVariant.withValues(alpha: 0.6),
-                    ),
-                  ),
-                  child: ClipOval(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          child: ColoredBox(
-                            color: previewColors.isNotEmpty
-                                ? previewColors.first
-                                : colorScheme.primary,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // 色块预览与角标
+              Expanded(
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(7, 7, 7, 2),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Expanded(
+                                child: ColoredBox(
+                                  color: lightColor,
+                                  child: const SizedBox.expand(),
+                                ),
+                              ),
+                              Expanded(
+                                child: ColoredBox(
+                                  color: darkColor,
+                                  child: const SizedBox.expand(),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                        Expanded(
-                          child: ColoredBox(
-                            color: previewColors.length > 1
-                                ? previewColors.last
-                                : colorScheme.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                // 主题名称
-                Expanded(
-                  child: Text(
-                    name,
-                    overflow: TextOverflow.ellipsis,
-                    style: context.bodyMedium?.copyWith(
-                      fontSize: 14,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                      color: selected
-                          ? colorScheme.primary
-                          : colorScheme.onSurface,
-                    ),
-                  ),
-                ),
-                // 自定义主题标记，用于与内置预设区分
-                if (isCustom) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: colorScheme.primary.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      '自定义',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w500,
-                        color: colorScheme.primary,
                       ),
                     ),
-                  ),
-                ],
-                // 激活标记
-                if (selected)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 4),
-                    child: Icon(
-                      Icons.check_circle,
-                      size: 18,
-                      color: colorScheme.primary,
+                    // 选中标记：左上角小圆勾
+                    if (selected)
+                      Positioned(
+                        left: 11,
+                        top: 11,
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            color: colorScheme.surface,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            Icons.check_rounded,
+                            size: 12,
+                            color: colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                    // 操作菜单：右上角小按钮
+                    if (trailing != null)
+                      Positioned(
+                        right: 2,
+                        top: 2,
+                        child: SizedBox(width: 24, height: 24, child: trailing),
+                      ),
+                  ],
+                ),
+              ),
+              // 配色名称
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 2, 8, 7),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: context.bodySmall?.copyWith(
+                          fontSize: 12,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w500,
+                          color: selected
+                              ? colorScheme.primary
+                              : colorScheme.onSurface,
+                        ),
+                      ),
                     ),
-                  ),
-                ?trailing,
-              ],
-            ),
+                    if (isCustom) ...[
+                      const SizedBox(width: 3),
+                      Container(
+                        width: 4,
+                        height: 4,
+                        decoration: BoxDecoration(
+                          color: colorScheme.primary,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
