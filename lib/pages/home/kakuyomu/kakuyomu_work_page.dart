@@ -11,6 +11,7 @@ import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_publication_detail_page.dar
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_status_badge.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
 import 'package:yunmeng/pages/workspace/reader/reading_mode_page.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// カクヨム作品详情页
 ///
@@ -299,7 +300,7 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
                         ],
                       ),
                     ),
-                    Icon(Icons.chevron_right, size: 20, color: colorScheme.onSurfaceVariant),
+                    Icon(Icons.chevron_right, size: 20, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                   ],
                 ),
               ),
@@ -782,7 +783,7 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
               hintStyle:
                   context.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
               prefixIcon:
-                  Icon(Icons.search_rounded, size: 18, color: colorScheme.onSurfaceVariant),
+                  Icon(Icons.search_rounded, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
               prefixIconConstraints: const BoxConstraints(minWidth: 34),
               suffixIcon: _catalogQuery.isEmpty
                   ? null
@@ -1239,7 +1240,7 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
             Icon(
               Icons.chevron_right_rounded,
               size: 20,
-              color: colorScheme.onSurfaceVariant,
+              color: context.iconTintOr(colorScheme.onSurfaceVariant),
             ),
           ],
         ),

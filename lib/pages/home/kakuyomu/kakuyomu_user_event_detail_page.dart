@@ -7,6 +7,7 @@ import 'package:yunmeng/core/services/kakuyomu/kakuyomu_api.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_work_page.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 单条自主企划（/user_events/{id}）
 ///
@@ -724,7 +725,7 @@ class _KakuyomuUserEventDetailPageState
             Icon(
               Icons.groups_outlined,
               size: 40,
-              color: colorScheme.onSurfaceVariant,
+              color: context.iconTintOr(colorScheme.onSurfaceVariant),
             ),
             const SizedBox(height: 10),
             Text(

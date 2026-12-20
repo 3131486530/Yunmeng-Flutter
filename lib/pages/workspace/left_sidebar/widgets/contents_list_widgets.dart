@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/shared/widgets/qw_tooltip.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 分组标题组件
 ///
@@ -116,7 +117,7 @@ class _GroupHeaderState extends State<GroupHeader> {
                     child: Icon(
                       Icons.chevron_right_rounded,
                       size: 18,
-                      color: colorScheme.onSurfaceVariant,
+                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -125,7 +126,7 @@ class _GroupHeaderState extends State<GroupHeader> {
                     Icon(
                       widget.icon,
                       size: 18,
-                      color: colorScheme.onSurfaceVariant,
+                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
                     ),
                     const SizedBox(width: 8),
                   ],
@@ -168,7 +169,7 @@ class _GroupHeaderState extends State<GroupHeader> {
                                   child: Icon(
                                     Icons.add_rounded,
                                     size: 16,
-                                    color: colorScheme.onSurfaceVariant
+                                    color: context.iconTintOr(colorScheme.onSurfaceVariant)
                                         .withValues(alpha: 0.7),
                                   ),
                                 ),

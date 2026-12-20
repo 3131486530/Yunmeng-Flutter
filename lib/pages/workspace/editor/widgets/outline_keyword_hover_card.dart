@@ -5,6 +5,7 @@ import 'package:yunmeng/core/models/outline_table.dart';
 import 'package:yunmeng/core/utils/rich_text_controller.dart';
 import 'package:yunmeng/core/utils/text_style_range.dart';
 import 'package:yunmeng/pages/workspace/editor/widgets/outline_editor_widgets.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 正文大纲关键词悬浮卡片
 ///
@@ -248,7 +249,7 @@ class OutlineKeywordHoverCard extends StatelessWidget {
                     Icon(
                       Icons.account_tree_outlined,
                       size: 12,
-                      color: colorScheme.onSurfaceVariant,
+                      color: context.iconTintOr(colorScheme.onSurfaceVariant),
                     ),
                     const SizedBox(width: 4),
                     Flexible(

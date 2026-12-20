@@ -8,6 +8,7 @@ import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_publication_detail_page.dar
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_status_badge.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_work_page.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 作者其它作品
 ///
@@ -309,7 +310,7 @@ class _KakuyomuAuthorPageState extends State<KakuyomuAuthorPage> {
                 Icon(
                   Icons.chevron_right_rounded,
                   size: 20,
-                  color: colorScheme.onSurfaceVariant,
+                  color: context.iconTintOr(colorScheme.onSurfaceVariant),
                 ),
               ],
             ),

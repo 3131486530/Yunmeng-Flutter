@@ -5,6 +5,7 @@ import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/shared/widgets/qw_dialogs.dart';
 import 'package:yunmeng/shared/widgets/qw_switch.dart';
 import 'package:yunmeng/shared/widgets/qw_text_field.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 显示正文自动替换规则弹窗
 ///
@@ -125,7 +126,7 @@ class _AutoReplaceRulesContentState extends State<_AutoReplaceRulesContent> {
             padding: const EdgeInsets.fromLTRB(_horizontalPadding, 0, _horizontalPadding, 8),
             child: Row(
               children: [
-                Icon(Icons.repeat_rounded, size: 18, color: colorScheme.onSurfaceVariant),
+                Icon(Icons.repeat_rounded, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text('启用自动替换', style: context.bodyMedium),

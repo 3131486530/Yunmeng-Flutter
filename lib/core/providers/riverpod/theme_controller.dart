@@ -4,10 +4,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/settings_controller.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:yunmeng/core/services/font_service.dart';
 import 'package:yunmeng/core/services/settings_service.dart';
 import 'package:yunmeng/core/theme/app_theme.dart';
 import 'package:yunmeng/core/theme/builtin_themes.dart';
 import 'package:yunmeng/core/theme/custom_theme.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 import 'package:yunmeng/core/utils/color_utils.dart';
 
 /// 主题状态（不可变）
@@ -24,6 +26,7 @@ class ThemeState {
     this.appFontScale = 1.2,
     this.uiFontColorLight,
     this.uiFontColorDark,
+    this.uiIconColor,
   });
 
   /// 当前主题模式
@@ -46,6 +49,9 @@ class ThemeState {
 
   /// 暗色模式下的界面字体颜色（null 表示跟随主题文字颜色）
   final String? uiFontColorDark;
+
+  /// 界面图标颜色（null 表示跟随当前配色方案）
+  final String? uiIconColor;
 
   /// 当前激活的主题
   ///
@@ -70,7 +76,8 @@ class ThemeState {
         other.appFontFamily == appFontFamily &&
         other.appFontScale == appFontScale &&
         other.uiFontColorLight == uiFontColorLight &&
-        other.uiFontColorDark == uiFontColorDark;
+        other.uiFontColorDark == uiFontColorDark &&
+        other.uiIconColor == uiIconColor;
   }
 
   @override
@@ -82,6 +89,7 @@ class ThemeState {
         appFontScale,
         uiFontColorLight,
         uiFontColorDark,
+        uiIconColor,
       );
 }
 
@@ -98,6 +106,7 @@ extension on ThemeState {
     double? appFontScale,
     Object? uiFontColorLight = _unset,
     Object? uiFontColorDark = _unset,
+    Object? uiIconColor = _unset,
   }) {
     return ThemeState(
       themeMode: themeMode ?? this.themeMode,
@@ -114,6 +123,8 @@ extension on ThemeState {
       uiFontColorDark: identical(uiFontColorDark, _unset)
           ? this.uiFontColorDark
           : uiFontColorDark as String?,
+      uiIconColor:
+          identical(uiIconColor, _unset) ? this.uiIconColor : uiIconColor as String?,
     );
   }
 }
@@ -137,6 +148,8 @@ class ThemeController extends Notifier<ThemeState> {
 
   double get appFontScale => state.appFontScale;
 
+  String? get uiIconColor => state.uiIconColor;
+
   /// 获取亮色主题数据
   ///
   /// 激活了自定义主题时返回基于自定义关键色构建的主题，否则返回内置亮色主题
@@ -145,7 +158,7 @@ class ThemeController extends Notifier<ThemeState> {
     final ThemeData base = custom == null
         ? AppTheme.lightTheme(fontFamily: state.appFontFamily)
         : AppTheme.buildCustom(custom, Brightness.light, fontFamily: state.appFontFamily);
-    return _applyUiFontColor(base, isDark: false);
+    return _applyIconColor(_applyUiFontColor(base, isDark: false));
   }
 
   /// 获取暗色主题数据
@@ -156,7 +169,7 @@ class ThemeController extends Notifier<ThemeState> {
     final ThemeData base = custom == null
         ? AppTheme.darkTheme(fontFamily: state.appFontFamily)
         : AppTheme.buildCustom(custom, Brightness.dark, fontFamily: state.appFontFamily);
-    return _applyUiFontColor(base, isDark: true);
+    return _applyIconColor(_applyUiFontColor(base, isDark: true));
   }
 
   /// 将自定义界面字体颜色应用到主题文字样式
@@ -172,6 +185,45 @@ class ThemeController extends Notifier<ThemeState> {
     );
   }
 
+  /// 将单独设置的界面图标颜色应用到主题
+  ///
+  /// 保持当前配色方案不变，只替换图标相关的组件主题：
+  /// 通用图标、顶部栏图标、列表项图标与底部导航图标。
+  /// 未设置图标颜色时原样返回主题，默认观感与之前一致。
+  ThemeData _applyIconColor(ThemeData base) {
+    final String? hex = state.uiIconColor;
+    if (hex == null || hex.isEmpty) return base;
+    final Color color = ColorUtils.parseHex(hex);
+    final AppBarTheme appBar = base.appBarTheme;
+    final BottomNavigationBarThemeData bottomNav = base.bottomNavigationBarTheme;
+    final IconThemeData tinted = IconThemeData(color: color);
+    return base.copyWith(
+      iconTheme: base.iconTheme.copyWith(color: color),
+      primaryIconTheme: base.primaryIconTheme.copyWith(color: color),
+      appBarTheme: appBar.copyWith(
+        iconTheme: (appBar.iconTheme ?? const IconThemeData()).copyWith(color: color),
+        actionsIconTheme:
+            (appBar.actionsIconTheme ?? const IconThemeData()).copyWith(color: color),
+      ),
+      listTileTheme: base.listTileTheme.copyWith(iconColor: color),
+      navigationBarTheme: base.navigationBarTheme.copyWith(
+        iconTheme: WidgetStatePropertyAll<IconThemeData?>(tinted),
+      ),
+      bottomNavigationBarTheme: bottomNav.copyWith(
+        selectedIconTheme:
+            (bottomNav.selectedIconTheme ?? const IconThemeData()).copyWith(color: color),
+        unselectedIconTheme:
+            (bottomNav.unselectedIconTheme ?? const IconThemeData()).copyWith(color: color),
+      ),
+      extensions: <ThemeExtension<dynamic>>[
+        QwThemeExtension(
+          tabColors: base.extension<QwThemeExtension>()?.tabColors,
+          iconTint: color,
+        ),
+      ],
+    );
+  }
+
   @override
   ThemeState build() {
     final SettingsService settingsService = SettingsService.instance;
@@ -184,10 +236,12 @@ class ThemeController extends Notifier<ThemeState> {
             appFontScale: settingsService.appFontScale,
             uiFontColorLight: settingsService.uiFontColorLight,
             uiFontColorDark: settingsService.uiFontColorDark,
+            uiIconColor: settingsService.uiIconColor,
           )
         : ThemeState(
             uiFontColorLight: settingsService.uiFontColorLight,
             uiFontColorDark: settingsService.uiFontColorDark,
+            uiIconColor: settingsService.uiIconColor,
           );
     if (settingsService.isInitialized) {
       debugPrint('从设置服务加载主题: ${initial.themeMode}');
@@ -227,6 +281,9 @@ class ThemeController extends Notifier<ThemeState> {
     if (settingsService.uiFontColorDark != next.uiFontColorDark) {
       next = next.copyWithState(uiFontColorDark: settingsService.uiFontColorDark);
     }
+    if (settingsService.uiIconColor != next.uiIconColor) {
+      next = next.copyWithState(uiIconColor: settingsService.uiIconColor);
+    }
 
     if (next != state) {
       state = next;
@@ -259,6 +316,12 @@ class ThemeController extends Notifier<ThemeState> {
   /// [fontFamily] 新的界面字体名称，传入 null 表示跟随系统默认字体
   Future<void> setAppFontFamily(String? fontFamily) async {
     if (state.appFontFamily == fontFamily) return;
+    // 先把字体注册进引擎再切换：否则主题已引用未注册的字体，
+    // 界面会先沿用默认字体，等延迟启动的字体服务加载完成才生效，
+    // 表现为切换后隔了近十秒字体才变过来
+    if (fontFamily != null && fontFamily.isNotEmpty) {
+      await FontService().ensureFontRegistered(fontFamily);
+    }
     state = state.copyWithState(appFontFamily: fontFamily);
     // 保存到设置服务（会自动持久化到配置文件）
     await SettingsService.instance.updateAppFontFamily(fontFamily);
@@ -274,6 +337,17 @@ class ThemeController extends Notifier<ThemeState> {
     // 保存到设置服务（会自动持久化到配置文件）
     await SettingsService.instance.updateAppFontScale(scale);
     debugPrint('应用界面字号已设置为: $scale');
+  }
+
+  /// 设置界面图标颜色
+  ///
+  /// [colorHex] 为十六进制颜色字符串，传入 null 表示恢复跟随配色方案。
+  /// 只影响图标颜色，不会改动当前激活的配色方案。
+  Future<void> setUiIconColor(String? colorHex) async {
+    if (state.uiIconColor == colorHex) return;
+    state = state.copyWithState(uiIconColor: colorHex);
+    await SettingsService.instance.updateUiIconColor(colorHex);
+    debugPrint('界面图标颜色已设置为: $colorHex');
   }
 
   /// 新增一套自定义主题
@@ -406,6 +480,8 @@ class ThemeHandle {
 
   double get appFontScale => state.appFontScale;
 
+  String? get uiIconColor => state.uiIconColor;
+
   ThemeData get lightTheme => _controller.lightTheme;
 
   ThemeData get darkTheme => _controller.darkTheme;
@@ -415,6 +491,8 @@ class ThemeHandle {
   Future<void> setAppFontFamily(String? fontFamily) => _controller.setAppFontFamily(fontFamily);
 
   Future<void> setAppFontScale(double scale) => _controller.setAppFontScale(scale);
+
+  Future<void> setUiIconColor(String? colorHex) => _controller.setUiIconColor(colorHex);
 
   Future<void> addCustomTheme(CustomTheme theme) => _controller.addCustomTheme(theme);
 

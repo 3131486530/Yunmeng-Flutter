@@ -7,6 +7,7 @@ import 'package:yunmeng/shared/widgets/qw_tooltip.dart';
 import 'package:yunmeng/shared/widgets/qw_text_field.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 全文搜索面板
 ///
@@ -114,7 +115,7 @@ class _SearchPanelState extends ConsumerState<SearchPanel> {
                   color: colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
                   height: 1.8,
                 ),
-                prefixIcon: Icon(Icons.search_rounded, size: 16, color: colorScheme.onSurfaceVariant),
+                prefixIcon: Icon(Icons.search_rounded, size: 16, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                 suffixIcon: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [

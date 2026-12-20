@@ -34,6 +34,9 @@ class FontService {
 
   /// 已注册到字体引擎的字体家族名，避免同一字体被重复注册
   final Set<String> _registeredFamilies = {};
+
+  /// 正在注册中的字体家族，避免同一字体被并发注册多次
+  final Map<String, Future<void>> _registeringFamilies = {};
   
   /// 系统字体列表
   List<FontInfo> get systemFonts => _systemFonts;
@@ -90,15 +93,65 @@ class FontService {
   /// 扫描用户字体目录，逐个解析并注册到字体引擎，
   /// 使用户之前导入的字体在应用重新启动后依然可用
   Future<void> loadUserFonts() async {
-    _userFonts = [];
     final dir = Directory(_userFontDir);
-    if (!await dir.exists()) return;
-
-    for (final file in dir.listSync().whereType<File>()) {
-      if (!_isFontFile(file)) continue;
-      final info = await _parseAndRegister(file);
-      if (info != null) _userFonts.add(info);
+    if (!await dir.exists()) {
+      _userFonts = [];
+      return;
     }
+
+    final files = dir
+        .listSync()
+        .whereType<File>()
+        .where(_isFontFile)
+        .toList(growable: false);
+    if (files.isEmpty) {
+      _userFonts = [];
+      return;
+    }
+
+    // 各字体文件互相独立，并发解析并注册，避免逐个 await 串起长耗时
+    final List<FontInfo?> infos = await Future.wait(
+      files.map(_parseAndRegister),
+    );
+    _userFonts = infos.whereType<FontInfo>().toList();
+  }
+
+  /// 确保指定字体家族已注册到字体引擎
+  ///
+  /// 用户切换界面字体时调用：已注册或命中系统字体立即返回 true；
+  /// 命中用户导入字体则现场注册；字体清单尚未加载时按需扫描字体目录。
+  /// 返回 false 表示本机没有该字体，调用方应回落到默认字体。
+  Future<bool> ensureFontRegistered(String? fontFamily) async {
+    final String? family = fontFamily;
+    if (family == null || family.isEmpty) return false;
+    if (_registeredFamilies.contains(family)) return true;
+    if (_systemFonts.any((font) => font.fontFamily == family)) return true;
+
+    // 命中已知的用户字体：注册对应文件即可，无需重扫目录
+    final FontInfo? known = _findUserFont(family);
+    if (known != null) {
+      await _registerFont(known.fontFamily, File(known.filePath));
+      return _registeredFamilies.contains(family);
+    }
+
+    // 用户字体清单尚未加载（字体服务处于延迟启动队列）时按需扫描，
+    // 避免切换字体要等延迟服务跑完才生效
+    await loadUserFonts();
+    final FontInfo? loaded = _findUserFont(family);
+    if (loaded != null) {
+      await _registerFont(loaded.fontFamily, File(loaded.filePath));
+      return _registeredFamilies.contains(family);
+    }
+
+    return _systemFonts.any((font) => font.fontFamily == family);
+  }
+
+  /// 在用户字体列表中按家族名查找
+  FontInfo? _findUserFont(String family) {
+    for (final FontInfo font in _userFonts) {
+      if (font.fontFamily == family) return font;
+    }
+    return null;
   }
 
   /// 导入字体文件
@@ -174,6 +227,22 @@ class FontService {
   /// 同一字体家族只注册一次，注册后即可被 TextStyle 的 fontFamily 引用
   Future<void> _registerFont(String family, File file) async {
     if (_registeredFamilies.contains(family)) return;
+    final Future<void>? pending = _registeringFamilies[family];
+    if (pending != null) {
+      await pending;
+      return;
+    }
+    final Future<void> task = _doRegisterFont(family, file);
+    _registeringFamilies[family] = task;
+    try {
+      await task;
+    } finally {
+      _registeringFamilies.remove(family);
+    }
+  }
+
+  /// 实际执行字体注册
+  Future<void> _doRegisterFont(String family, File file) async {
     try {
       final bytes = await file.readAsBytes();
       final loader = FontLoader(family)..addFont(Future.value(ByteData.sublistView(bytes)));

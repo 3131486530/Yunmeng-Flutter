@@ -4,6 +4,7 @@ import 'package:yunmeng/core/providers/riverpod/home_state_controller.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/core/utils/url_opener.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 帮助页条目数据
 ///
@@ -436,7 +437,7 @@ class _HelpPageState extends ConsumerState<HelpPage> {
         prefixIcon: Icon(
           Icons.search_rounded,
           size: 20,
-          color: colorScheme.onSurfaceVariant,
+          color: context.iconTintOr(colorScheme.onSurfaceVariant),
         ),
         suffixIcon: _keyword.isEmpty
             ? null
@@ -665,7 +666,7 @@ class _HelpPageState extends ConsumerState<HelpPage> {
           Icon(
             Icons.search_off_rounded,
             size: 28,
-            color: colorScheme.onSurfaceVariant,
+            color: context.iconTintOr(colorScheme.onSurfaceVariant),
           ),
           const SizedBox(height: 10),
           Text(

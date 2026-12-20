@@ -36,6 +36,11 @@ class AppSettings {
   /// 应用界面字体颜色（暗色主题，null 表示跟随主题）
   final String? uiFontColorDark;
 
+  /// 界面图标颜色（null 表示跟随当前配色方案）
+  ///
+  /// 用于在不切换配色方案的前提下单独调整界面图标颜色
+  final String? uiIconColor;
+
   // ================= 启动与恢复设置 =================
   /// 是否在启动时自动打开上一次编辑的作品
   final bool autoOpenLastWorkOnStartup;
@@ -516,6 +521,7 @@ class AppSettings {
     this.appFontScale = 1.2, // 应用界面字号缩放倍数（1.2 为默认大小，即 120%）
     this.uiFontColorLight, // 应用界面字体颜色（亮色主题）
     this.uiFontColorDark, // 应用界面字体颜色（暗色主题）
+    this.uiIconColor, // 界面图标颜色（null 表示跟随配色方案）
     // 启动与恢复设置
     this.autoOpenLastWorkOnStartup = false, // 是否在启动时自动打开上一次编辑的作品
     this.restoreTabsOnOpenWork = true, // 是否在打开作品时恢复上一次退出时的标签页
@@ -702,6 +708,8 @@ class AppSettings {
           defaults.uiFontColorLight,
       uiFontColorDark:
           globalJson['uiFontColorDark'] as String? ?? defaults.uiFontColorDark,
+      uiIconColor:
+          globalJson['uiIconColor'] as String? ?? defaults.uiIconColor,
 
 
       // 启动与恢复设置（全局）
@@ -1079,6 +1087,7 @@ class AppSettings {
         'appFontScale': appFontScale,
         'uiFontColorLight': uiFontColorLight,
         'uiFontColorDark': uiFontColorDark,
+        'uiIconColor': uiIconColor,
         // 启动与恢复设置
         'autoOpenLastWorkOnStartup': autoOpenLastWorkOnStartup,
         'restoreTabsOnOpenWork': restoreTabsOnOpenWork,
@@ -1257,6 +1266,7 @@ class AppSettings {
     double? appFontScale,
     Object? uiFontColorLight = _unset,
     Object? uiFontColorDark = _unset,
+    Object? uiIconColor = _unset,
     // 启动与恢复设置
     bool? autoOpenLastWorkOnStartup,
     bool? restoreTabsOnOpenWork,
@@ -1403,6 +1413,8 @@ class AppSettings {
       uiFontColorDark: identical(uiFontColorDark, _unset)
           ? this.uiFontColorDark
           : uiFontColorDark as String?,
+      uiIconColor:
+          identical(uiIconColor, _unset) ? this.uiIconColor : uiIconColor as String?,
       // 启动与恢复设置
       autoOpenLastWorkOnStartup:
           autoOpenLastWorkOnStartup ?? this.autoOpenLastWorkOnStartup,
@@ -1805,6 +1817,7 @@ class AppSettings {
             whiteboardHeadingFontColorDark &&
         other.uiFontColorLight == uiFontColorLight &&
         other.uiFontColorDark == uiFontColorDark &&
+        other.uiIconColor == uiIconColor &&
         // 字数统计设置
         other.statsIncludePasteWords == statsIncludePasteWords &&
         other.statsIncludeSettingWords == statsIncludeSettingWords &&
@@ -1827,6 +1840,7 @@ class AppSettings {
         appFontScale,
         uiFontColorLight,
         uiFontColorDark,
+        uiIconColor,
         // 启动与恢复设置
         autoOpenLastWorkOnStartup,
         restoreTabsOnOpenWork,

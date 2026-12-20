@@ -1,4 +1,6 @@
 
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +12,7 @@ import 'package:yunmeng/core/services/backup_service.dart';
 import 'package:yunmeng/core/services/database_service.dart';
 import 'package:yunmeng/core/startup/deferred_bootstrap.dart';
 import 'package:yunmeng/core/services/cloud_sync/cloud_sync_service.dart';
+import 'package:yunmeng/core/services/font_service.dart';
 import 'package:yunmeng/core/services/settings_service.dart';
 import 'package:yunmeng/core/services/cache_services/misc_cache_service.dart';
 import 'package:yunmeng/core/services/cache_services/window_cache_service.dart';
@@ -51,6 +54,11 @@ void main(List<String> args) async {
   // 初始化设置服务（必须在其他服务初始化之前）
   // 这会创建配置目录并加载用户设置
   await SettingsService.instance.initialize();
+
+  // 启动即注册当前界面字体：字体服务本身排在延迟队列里，
+  // 若等它加载完再注册，冷启动后近十秒内界面会一直用默认字体渲染。
+  // 这里只注册用户设定的那一个字体，成本很小，能保证首屏就用对字体。
+  unawaited(FontService().ensureFontRegistered(SettingsService.instance.appFontFamily));
 
   // 初始化窗体缓存服务（用于独立管理窗体的临时性数据）
   // 包括：窗口大小、位置、最大化状态、侧边栏状态等

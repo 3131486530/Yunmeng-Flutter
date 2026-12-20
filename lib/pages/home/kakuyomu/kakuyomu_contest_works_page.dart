@@ -7,6 +7,7 @@ import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_author_page.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_contest_detail_page.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_work_page.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 赛事作品榜
 ///
@@ -517,7 +518,7 @@ class _KakuyomuContestWorksPageState extends State<KakuyomuContestWorksPage> {
           Icon(
             Icons.search_off_rounded,
             size: 26,
-            color: colorScheme.onSurfaceVariant,
+            color: context.iconTintOr(colorScheme.onSurfaceVariant),
           ),
           const SizedBox(height: 8),
           Text(
@@ -1075,7 +1076,7 @@ class _KakuyomuContestWorksPageState extends State<KakuyomuContestWorksPage> {
               Icon(
                 Icons.chevron_right_rounded,
                 size: 18,
-                color: colorScheme.onSurfaceVariant,
+                color: context.iconTintOr(colorScheme.onSurfaceVariant),
               ),
             ],
           ],
@@ -1166,7 +1167,7 @@ class _KakuyomuContestWorksPageState extends State<KakuyomuContestWorksPage> {
             Icon(
               Icons.cloud_off_rounded,
               size: 40,
-              color: colorScheme.onSurfaceVariant,
+              color: context.iconTintOr(colorScheme.onSurfaceVariant),
             ),
             const SizedBox(height: 12),
             Text(

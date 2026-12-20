@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/shared/widgets/qw_switch.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 右侧边栏设置分组容器
 /// 
@@ -180,7 +181,7 @@ class SliderSettingItem extends StatelessWidget {
           // 第一行：图标 + 标签 + 当前数值显示
           Row(
             children: [
-              Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
+              Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
               const SizedBox(width: 10),
               Text(
                 label,
@@ -325,7 +326,7 @@ class SettingItem extends StatelessWidget {
         child: Row(
           children: [
             // 左侧图标
-            Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
+            Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
             const SizedBox(width: 10),
             // 中间标签文字
             Expanded(
@@ -394,7 +395,7 @@ class InkWellSettingItem extends StatelessWidget {
               Row(
                 children: [
                   if (icon != null) ...[
-                    Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
+                    Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                     const SizedBox(width: 10),
                   ],
                   if (label != null)

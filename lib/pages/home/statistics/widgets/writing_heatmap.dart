@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/services/writing_stats_service.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/core/utils/word_count_utils.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 码字热力图（按周为列、星期为行，可横向滑动）
 ///
@@ -375,7 +376,7 @@ class WritingHeatmap extends StatelessWidget {
             Icon(
               Icons.edit_calendar_outlined,
               size: 14,
-              color: colorScheme.onSurfaceVariant,
+              color: context.iconTintOr(colorScheme.onSurfaceVariant),
             ),
             const SizedBox(width: 6),
             Expanded(

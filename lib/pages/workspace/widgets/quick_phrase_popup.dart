@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/models/quick_phrase.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:re_editor/re_editor.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 浮层与屏幕边缘的最小留白
 const double _screenMargin = 8;
@@ -160,7 +161,7 @@ class _QuickPhrasePopupState extends State<QuickPhrasePopup> {
                                     Icon(
                                       Icons.quickreply_rounded,
                                       size: 32,
-                                      color: colorScheme.onSurfaceVariant
+                                      color: context.iconTintOr(colorScheme.onSurfaceVariant)
                                           .withValues(alpha: 0.4),
                                     ),
                                     const SizedBox(height: 8),
@@ -281,7 +282,7 @@ class _PopupTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
             children: [
-              Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
+              Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
@@ -298,7 +299,7 @@ class _PopupTile extends StatelessWidget {
                 Icon(
                   Icons.chevron_right_rounded,
                   size: 18,
-                  color: colorScheme.onSurfaceVariant,
+                  color: context.iconTintOr(colorScheme.onSurfaceVariant),
                 ),
               ],
             ],

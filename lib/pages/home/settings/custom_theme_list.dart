@@ -7,8 +7,10 @@ import 'package:yunmeng/core/theme/theme_palette.dart';
 import 'package:yunmeng/core/utils/color_utils.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/pages/home/settings/custom_theme_editor.dart';
+import 'package:yunmeng/shared/dialogs/color_picker_dialog.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
 import 'package:uuid/uuid.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 主题弹窗中的配色方案区域
 ///
@@ -106,6 +108,11 @@ class CustomThemeSection extends ConsumerWidget {
               ),
             ),
           ),
+        // 图标颜色：保持当前配色方案不变，只切换界面图标颜色
+        _IconColorRow(
+          currentHex: themeProvider.uiIconColor,
+          onChanged: (String? hex) => themeProvider.setUiIconColor(hex),
+        ),
       ],
     );
   }
@@ -527,4 +534,166 @@ class _ThemeEntry extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 图标颜色设置行
+///
+/// 用于「保持当前主题、只换图标颜色」的场景：不改变当前配色方案，
+/// 仅把界面图标换成主色、强调色、文字色或自定义颜色。
+class _IconColorRow extends StatelessWidget {
+  /// 当前图标颜色（null 表示跟随配色方案）
+  final String? currentHex;
+
+  /// 颜色变化回调，传入 null 表示恢复跟随配色方案
+  final ValueChanged<String?> onChanged;
+
+  const _IconColorRow({required this.currentHex, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    // 预设候选：跟随配色、主色、强调色、文字色
+    final List<_IconColorOption> options = <_IconColorOption>[
+      const _IconColorOption(label: '跟随配色', hex: null),
+      _IconColorOption(label: '主色', hex: ColorUtils.toHex(colorScheme.primary)),
+      _IconColorOption(label: '强调色', hex: ColorUtils.toHex(colorScheme.secondary)),
+      _IconColorOption(label: '文字色', hex: ColorUtils.toHex(colorScheme.onSurface)),
+    ];
+    final bool isCustom = currentHex != null &&
+        !options.any((_IconColorOption option) => option.hex == currentHex);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 14, 4, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '图标颜色',
+                  style: context.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (isCustom)
+                Text(
+                  currentHex!,
+                  style: context.bodySmall?.copyWith(
+                    fontSize: 11,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text(
+            '保持当前配色方案，只调整界面图标颜色',
+            style: context.bodySmall?.copyWith(
+              fontSize: 11,
+              height: 1.4,
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final _IconColorOption option in options)
+                _buildChip(
+                  context: context,
+                  label: option.label,
+                  swatch: option.hex == null
+                      ? null
+                      : ColorUtils.parseHex(option.hex!),
+                  selected: currentHex == option.hex,
+                  onTap: () => onChanged(option.hex),
+                ),
+              _buildChip(
+                context: context,
+                label: '自定义',
+                swatch: isCustom ? ColorUtils.parseHex(currentHex!) : null,
+                selected: isCustom,
+                onTap: () => ColorPickerDialog.show(
+                  context: context,
+                  title: '图标颜色',
+                  initialColorHex: currentHex ?? ColorUtils.toHex(colorScheme.primary),
+                  onColorSelected: onChanged,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 构建单个颜色候选项
+  ///
+  /// [swatch] 为 null 时表示「跟随配色」，不显示色块只显示文字
+  Widget _buildChip({
+    required BuildContext context,
+    required String label,
+    required Color? swatch,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected
+              ? colorScheme.primary.withValues(alpha: 0.12)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: selected
+                ? colorScheme.primary
+                : colorScheme.outlineVariant.withValues(alpha: 0.8),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (swatch != null) ...[
+              Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(
+                  color: swatch,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: context.bodySmall?.copyWith(
+                fontSize: 12,
+                color: selected ? colorScheme.primary : colorScheme.onSurface,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 图标颜色候选项
+class _IconColorOption {
+  /// 显示名称
+  final String label;
+
+  /// 颜色值，null 表示跟随当前配色方案
+  final String? hex;
+
+  const _IconColorOption({required this.label, required this.hex});
 }

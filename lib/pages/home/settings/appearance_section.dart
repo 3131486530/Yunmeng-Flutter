@@ -13,6 +13,7 @@ import 'package:yunmeng/pages/home/settings/custom_theme_list.dart';
 import 'package:yunmeng/pages/home/settings/setting_widgets.dart';
 import 'package:yunmeng/shared/dialogs/color_picker_dialog.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 外观设置分组
 ///
@@ -740,7 +741,7 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
-                leading: Icon(Icons.palette_outlined, color: colorScheme.onSurfaceVariant),
+                leading: Icon(Icons.palette_outlined, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                 title: const Text('跟随主题'),
                 subtitle: const Text('使用当前主题的文字颜色'),
                 trailing: currentHex == null || currentHex.isEmpty
@@ -754,7 +755,7 @@ class _UiFontColorTileState extends State<_UiFontColorTile> {
                 },
               ),
               ListTile(
-                leading: Icon(Icons.colorize_outlined, color: colorScheme.onSurfaceVariant),
+                leading: Icon(Icons.colorize_outlined, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                 title: const Text('自定义颜色'),
                 subtitle: const Text('从调色板中选择界面文字颜色'),
                 onTap: () async {

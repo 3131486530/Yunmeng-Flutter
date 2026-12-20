@@ -17,6 +17,7 @@ import 'package:yunmeng/shared/widgets/segmented_control.dart';
 import '../widgets/right_sidebar_widgets.dart';
 import '../widgets/auto_replace_dialog.dart';
 import '../widgets/quick_input_symbols_dialog.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 其他设置面板的区块范围
 ///
@@ -227,7 +228,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
           // 第一行：图标 + 标签 + 当前数值显示
           Row(
             children: [
-              Icon(Icons.history_outlined, size: 18, color: colorScheme.onSurfaceVariant),
+              Icon(Icons.history_outlined, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
               const SizedBox(width: 10),
               Text(
                 '保存天数',
@@ -303,7 +304,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
               Row(
                 children: [
                   const SizedBox(width: 2),
-                  Icon(Icons.color_lens_outlined, size: 16, color: colorScheme.onSurfaceVariant),
+                  Icon(Icons.color_lens_outlined, size: 16, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                   const SizedBox(width: 10),
                   Text(
                     '背景色',
@@ -458,7 +459,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
             icon: Icons.format_quote_rounded,
             label: '符号列表',
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
-            trailing: Icon(Icons.chevron_right_rounded, size: 18, color: colorScheme.onSurfaceVariant),
+            trailing: Icon(Icons.chevron_right_rounded, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
             onTap: () => showQuickInputSymbolsDialog(context: context),
           ),
           _buildDropdownSettingItem(
@@ -540,7 +541,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
           icon: Icons.repeat_rounded,
           label: '自动替换',
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
-          trailing: Icon(Icons.chevron_right_rounded, size: 18, color: colorScheme.onSurfaceVariant),
+          trailing: Icon(Icons.chevron_right_rounded, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
           onTap: () => showAutoReplaceRulesDialog(context: context),
         ),
       ],
@@ -607,7 +608,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
               if (icon == null)
                 const SizedBox(width: 18)
               else
-                Icon(icon, size: 18, color: colorScheme.onSurfaceVariant),
+                Icon(icon, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
               const SizedBox(width: 10),
               Text(
                 label,
@@ -725,7 +726,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
                 ),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.chevron_right_rounded, size: 18, color: colorScheme.onSurfaceVariant),
+          Icon(Icons.chevron_right_rounded, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
         ],
       ),
       onTap: () => _showWordCountFloatingFontColorSheet(context),
@@ -750,7 +751,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
-                leading: Icon(Icons.palette_outlined, color: colorScheme.onSurfaceVariant),
+                leading: Icon(Icons.palette_outlined, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                 title: const Text('跟随主题'),
                 subtitle: const Text('使用当前主题的文字颜色'),
                 trailing: currentHex == null || currentHex.isEmpty
@@ -764,7 +765,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
                 },
               ),
               ListTile(
-                leading: Icon(Icons.colorize_outlined, color: colorScheme.onSurfaceVariant),
+                leading: Icon(Icons.colorize_outlined, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                 title: const Text('自定义颜色'),
                 subtitle: const Text('从调色板中选择浮窗文字颜色'),
                 onTap: () async {
@@ -973,7 +974,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
                 ),
           ),
           const SizedBox(width: 4),
-          Icon(Icons.chevron_right_rounded, size: 18, color: colorScheme.onSurfaceVariant),
+          Icon(Icons.chevron_right_rounded, size: 18, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
         ],
       ),
       onTap: () => _showCursorColorSheet(context, previewColor, isCustom),
@@ -997,7 +998,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
             mainAxisSize: MainAxisSize.min,
             children: [
               ListTile(
-                leading: Icon(Icons.palette_outlined, color: colorScheme.onSurfaceVariant),
+                leading: Icon(Icons.palette_outlined, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                 title: const Text('跟随主题'),
                 subtitle: const Text('使用当前主题的主色作为光标颜色'),
                 trailing: isCustom ? null : const Icon(Icons.check_rounded, size: 20),
@@ -1008,7 +1009,7 @@ class _OtherPanelState extends ConsumerState<OtherPanel> {
                 },
               ),
               ListTile(
-                leading: Icon(Icons.colorize_outlined, color: colorScheme.onSurfaceVariant),
+                leading: Icon(Icons.colorize_outlined, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
                 title: const Text('自定义颜色'),
                 subtitle: const Text('从调色板中选择光标颜色'),
                 onTap: () async {

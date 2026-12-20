@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/core/utils/word_count_utils.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 浮卡与屏幕边缘的最小留白，与工具卡片、目录卡片一致
 const double _cardFloatMargin = 16;
@@ -189,7 +190,7 @@ class _WordCountDialogContent extends StatelessWidget {
           Icon(
             icon,
             size: 18,
-            color: colorScheme.onSurfaceVariant,
+            color: context.iconTintOr(colorScheme.onSurfaceVariant),
           ),
           const SizedBox(width: 12),
           Text(

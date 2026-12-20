@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import '../utils/shortcut_catalog.dart';
 import 'shortcut_entry_tile.dart';
+import 'package:yunmeng/core/theme/qw_theme_extension.dart';
 
 /// 大纲编辑器快捷键列表面板
 ///
@@ -92,7 +93,7 @@ class OutlineShortcutPanel extends StatelessWidget {
           onTap: onClose,
           borderRadius: BorderRadius.circular(6),
           hoverColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.08),
-          child: Icon(Icons.close_rounded, size: 16, color: colorScheme.onSurfaceVariant),
+          child: Icon(Icons.close_rounded, size: 16, color: context.iconTintOr(colorScheme.onSurfaceVariant)),
         ),
       ),
     );
