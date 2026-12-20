@@ -14,8 +14,6 @@ updates:
     ignore:
       # path 由 Flutter SDK 绑定，不允许单独升级
       - dependency-name: "path"
-      # 以下包的源码已 vendor 进 third_party 并改过 import，升级必须人工同步
+      # re_editor 的源码已 vendor 进 third_party 并改过 import，升级必须人工同步；
+      # flex_color_picker / flex_seed_scheme 已回归 pub.dev 直接依赖，不再需要忽略
       - dependency-name: "re_editor"
-      - dependency-name: "webdav_client_plus"
-      - dependency-name: "flex_color_picker"
-      - dependency-name: "flex_seed_scheme"

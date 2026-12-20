@@ -8,7 +8,7 @@ import 'package:yunmeng/core/services/cloud_sync/remote_storage.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_models.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_request_counter.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_traffic_counter.dart';
-import 'package:webdav_client_plus/webdav_client_plus.dart' as webdav;
+import 'package:yunmeng/core/services/cloud_sync/webdav_transport.dart';
 
 /// WebDAV 客户端封装
 ///
@@ -134,7 +134,7 @@ class WebDavClient implements RemoteStorage {
   bool get prefersDirectUpload => isJianguoyunHost(serverUrl);
 
   /// 底层 WebDAV 客户端（首次使用时创建）
-  webdav.WebdavClient? _rawClient;
+  WebDavTransport? _rawClient;
 
   /// 已确认存在的远端目录，避免重复发起创建请求
   final Set<String> _ensuredDirs = {};
@@ -980,7 +980,7 @@ class WebDavClient implements RemoteStorage {
   }
 
   /// 列出目录下的原始条目，目录不存在时返回空列表
-  Future<List<webdav.WebdavFile>> _listEntries(String remotePath) async {
+  Future<List<WebDavEntry>> _listEntries(String remotePath) async {
     try {
       return await _withRetry(() => _client.readDir(remotePath));
     } on DioException catch (e) {
@@ -1150,14 +1150,14 @@ class WebDavClient implements RemoteStorage {
   // ================= 内部实现 =================
 
   /// 获取底层客户端，首次访问时按配置创建
-  webdav.WebdavClient get _client {
+  WebDavTransport get _client {
     if (_rawClient != null) return _rawClient!;
 
     if (!isValidServerUrl(serverUrl)) {
       throw ArgumentError('服务器地址无效，请填写以 https:// 开头的完整地址');
     }
 
-    final client = webdav.WebdavClient.basicAuth(
+    final client = WebDavTransport.basicAuth(
       url: serverUrl,
       user: username,
       pwd: password,
@@ -1307,21 +1307,10 @@ class WebDavClient implements RemoteStorage {
   ///
   /// 便于上层通过状态码统一判断错误类型；服务端在响应体里给出具体原因时
   /// 一并保留，错误提示才能说明“为什么失败”而不只是状态码
-  /// 把第三方 WebDAV 包的异常统一转换为 DioException
-  ///
-  /// plus 版对非 2xx 响应抛出自身的 WebdavException，而本项目所有状态码
-  /// 判断都基于 DioException 实现，在这里统一归一化，调用点无需各自适配
+  /// 传输层已统一抛出 DioException，这里只做兜底归一化，
+  /// 保证调用点拿到的异常类型一致，无需各自适配
   Object _normalizeError(Object error) {
     if (error is DioException) return error;
-    if (error is webdav.WebdavException) {
-      final response = error.response;
-      if (response != null) return _badResponseError(response);
-      return DioException(
-        requestOptions: RequestOptions(),
-        type: DioExceptionType.unknown,
-        error: error.message,
-      );
-    }
     return error;
   }
 

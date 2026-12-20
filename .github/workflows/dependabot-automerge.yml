@@ -59,7 +59,7 @@ jobs:
 
           # vendor 过的包：本地源码改过 import，并由 dependency_overrides 接管，
           # 自动升级会直接冲掉 third_party 里的改动，一律拒绝。
-          VENDOR=" path re_editor webdav_client_plus flex_color_picker flex_seed_scheme "
+          VENDOR=" path re_editor "
           for n in $(echo "$NAMES" | tr ',' ' '); do
             case "$VENDOR" in
               *" $n "*)

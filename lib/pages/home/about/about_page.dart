@@ -40,7 +40,6 @@ class AboutPage extends ConsumerWidget {
     (name: 'path', license: 'BSD-3-Clause'),
     (name: 'archive', license: 'MIT'),
     (name: 'flutter_colorpicker', license: 'MIT'),
-    (name: 'webdav_client_plus', license: 'Apache-2.0'),
     (name: 'flutter_secure_storage', license: 'BSD-3-Clause'),
     (name: 'crypto', license: 'BSD-3-Clause'),
     (name: 'dio', license: 'MIT'),

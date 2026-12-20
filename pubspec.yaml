@@ -16,9 +16,11 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 5.3.9900520+694
+version: 5.3.9900521+695
 environment:
   sdk: ^3.14.0
+  # 编译与运行依赖 Flutter 3.50 起提供的 API（CI 固定 3.50.3 stable）
+  flutter: ">=3.50.0"
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -50,7 +52,6 @@ dependencies:
   path: ^1.9.1  # 路径处理工具
   archive: ^4.7.1  # 用于 zip 打包（章节归档与导出保存）
   flex_color_picker: ^4.0.0  # 颜色选择器（4.x 起上游直接依赖 material_ui/cupertino_ui，与全仓一致）
-  webdav_client_plus: ^3.0.1  # 用于 WebDAV 云同步（上游 1.2.2 已停更，改用维护中的 plus 版，源码 vendor 进 third_party）
   flutter_secure_storage: ^11.2.0  # 用于安全存储云同步密码
   crypto: ^3.0.8  # 用于计算文件哈希
   dio: ^5.11.1  # HTTP 客户端，WebDAV 依赖
@@ -76,10 +77,6 @@ dev_dependencies:
 dependency_overrides:
   re_editor:
     path: third_party/re_editor
-  # webdav_client 上游停在 1.2.2（2024-05）不再维护，改用 webdav_client_plus 3.0.1；
-  # 源码 vendor 进仓库自行维护，并补上 close 与 rawRequest 两个桥接方法
-  webdav_client_plus:
-    path: third_party/webdav_client_plus
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
