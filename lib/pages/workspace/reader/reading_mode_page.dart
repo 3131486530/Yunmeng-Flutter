@@ -1331,6 +1331,8 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
             final double inChapter = (value * chapterCount - targetChapter)
                 .clamp(0.0, 1.0);
             final int percent = (value * 100).round();
+            // 只报章号看不出跳去哪，顺手把目标章标题带出来
+            final String targetTitle = _resolveChapterTitle(targetChapter);
             return SafeArea(
               top: false,
               child: Padding(
@@ -1359,6 +1361,23 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                           ),
                         ),
                       ],
+                    ),
+                    // 目标章标题单独一行：确认跳的是哪一章，而不是只看到一个章号
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          targetTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: fontFamily,
+                            fontSize: 14,
+                            color: color.withValues(alpha: 0.85),
+                          ),
+                        ),
+                      ),
                     ),
                     Slider(
                       value: value,
