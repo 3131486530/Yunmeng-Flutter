@@ -117,10 +117,13 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
   @override
   Widget build(BuildContext context) {
     // 只监听右侧栏自身的布局切片，工作区其它通知不再触发整栏重建
+    // 面板类型必须进切片：已展开状态下从工具切到搜索时展开状态不变，
+    // 少了这一项面板内容不会跟着切换
     ref.watchWorkspaceSlice(
       (workspace) => (
         workspace?.isRightSidebarExpanded ?? false,
         workspace?.rightSidebarWidth ?? 0.0,
+        workspace?.rightSidebarType,
       ),
     );
     final workspaceProvider = ref.read(workspaceStateProvider).instance;

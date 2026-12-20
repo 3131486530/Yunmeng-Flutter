@@ -564,7 +564,19 @@ class _WorkspaceContentState extends ConsumerState<_WorkspaceContent> with Widge
   /// 右侧保留主题数与字数统计
   Widget _buildMobileBottomStatusBar(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final workspaceProvider = ref.watch(workspaceStateProvider).instance;
+    // 状态栏显示的标题是原地赋值字段，靠数据修订号感知改名；
+    // 字数与主题数由 wordCountNotifier 局部刷新，未保存标记由
+    // tabSavedStateNotifier 刷新，因此这里按切片订阅。
+    // 不能改回全量 watch：该方法在页面 build 内调用，全量订阅会让
+    // 工作区任意一次通知（含每次自动保存后的未保存标记回写）都重建整页
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.dataStamp ?? 0,
+        workspace?.currentTab?.id,
+        workspace?.currentTab?.usesOutlineEditor ?? false,
+      ),
+    );
+    final workspaceProvider = ref.read(workspaceStateProvider).instance;
     final currentTab = workspaceProvider.currentTab;
 
     return Container(

@@ -983,7 +983,9 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
         ..clear()
         ..addAll(results);
       _isGlobalSearching = !finished;
-      notifyDataChanged();
+      // 搜索结果分批到达属于搜索面板自身状态，不改变目录与设定数据，
+      // 用界面通知即可，避免长书搜索时反复重建跟随数据修订号的组件
+      notifyChanged();
       return true;
     }
 
@@ -2302,7 +2304,9 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       // 如果查找替换栏处于打开状态，尝试刷新查找结果
       refreshFindIfVisible(resetIndex: true);
 
-      notifyDataChanged();
+      // 切换标签只改变当前标签身份，跟踪 currentTab.id 的切片已能感知，
+      // 无需自增数据修订号惊动目录与设定列表
+      notifyChanged();
     }
   }
 
@@ -2450,8 +2454,10 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     _startBackupTimerIfNeeded(tabId);
     // 保存状态相关 UI 走独立通知器（状态栏、同步图标、章节列表字数）
     tabSavedStateNotifier.value++;
-    // 首次修改只发生一次，仍需整树通知以同步标签栏标题等依赖项
-    notifyDataChanged();
+    // 首次修改只发生一次，仍需整树通知以同步标签栏标题等依赖项；
+    // 但未保存标记本身走 tabSavedStateNotifier，且自动保存回写后每次输入
+    // 都会再次触发，不能自增数据修订号，否则目录树会按输入节奏反复重建
+    notifyChanged();
   }
 
   /// 为指定标签页启动备份计时器
