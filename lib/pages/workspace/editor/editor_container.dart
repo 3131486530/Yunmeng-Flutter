@@ -477,6 +477,12 @@ class _EditorContainerState extends ConsumerState<EditorContainer> {
   @override
   Widget build(BuildContext context) {
     // 从上下文获取工作区提供者，这个提供者负责管理所有标签页的状态和操作
+    //
+    // 这里是全项目唯一保留的全量订阅点，属设计决定而非遗漏：
+    // 编辑器容器是标签内容的最终渲染消费者，标签栏、内容区与查找替换浮层
+    // 都直接读取 `openedTabs` 与各标签的文本、滚动与焦点状态；而这些字段
+    // 都是原地更新（对象引用恒定），切片比较感知不到变化，只能靠通知次数
+    // 驱动重建。工作区其余页面与面板一律走 `watchWorkspaceSlice` 收窄。
     final workspaceProvider = ref.watch(workspaceStateProvider).instance;
 
     // 确保当前标签页加载
