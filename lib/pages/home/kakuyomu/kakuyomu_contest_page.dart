@@ -982,8 +982,7 @@ class _KakuyomuContestPageState extends State<KakuyomuContestPage> {
                       // 站点海报都是横幅图，按 16:9 裁；缺失时留一块底色，别撑坏版面
                       aspectRatio: 16 / 9,
                       child: KakuyomuCoverImage(
-                        url: kakuyomuCoverThumbUrl(contest.coverUrl),
-                        decodeWidth: 720,
+                        url: kakuyomuCoverFullUrl(contest.coverUrl),
                       ),
                     ),
                   ),

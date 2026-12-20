@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/settings_controller.dart';
@@ -50,14 +53,18 @@ class ThemedCoverImage extends StatelessWidget {
         } else {
           // 按实际布局尺寸解码封面：原图常是相机直出的大图，
           // 不限制解码尺寸会按原分辨率占内存并在主线程集中解码，
-          // 书架一次铺满屏幕时，那一下卡顿就出在这里
+          // 书架一次铺满屏幕时，那一下卡顿就出在这里。
+          // 解码宽度取布局物理像素，另给一个下限，避免格子特别小时把
+          // 原图解得比屏上还粗糙
           imageWidget = LayoutBuilder(
             builder: (context, constraints) {
               final double dpr = MediaQuery.devicePixelRatioOf(context);
               final double layoutWidth = constraints.maxWidth;
               final int? cacheWidth =
                   layoutWidth.isFinite && layoutWidth > 0
-                      ? (layoutWidth * dpr).round()
+                      ? math
+                          .max((layoutWidth * dpr).ceil(), 320)
+                          .clamp(320, 2048)
                       : null;
               // 用 ResizeImage 指定解码宽度：引擎按目标尺寸解码，
               // 而不是先按原图分辨率占满内存再缩放下来
@@ -74,6 +81,8 @@ class ThemedCoverImage extends StatelessWidget {
                     : ValueKey(coverPath),
                 image: provider,
                 fit: fit,
+                // 默认的 low 采样在缩放时会把原图糊掉，中档采样才跟原图一致
+                filterQuality: ui.FilterQuality.medium,
                 gaplessPlayback: true,
                 errorBuilder: errorBuilder,
               );

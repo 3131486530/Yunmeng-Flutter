@@ -575,12 +575,10 @@ class _KakuyomuPublicationDetailPageState
 
   /// 封面：与列表页同一套取图方式，走统一的字节缓存，带超时和重试
   ///
-  /// 站点给的是 cover_1000，详情页这张显示得也不算宽，换成 500 宽规格就够，
-  /// 体积只剩三分之一。
+  /// 直接取站点给的原图，不再换成 500 宽规格，也不拿缩略图先顶。
   Widget _buildCover(String coverUrl) {
     return KakuyomuCoverImage(
-      url: kakuyomuCoverThumbUrl(coverUrl),
-      decodeWidth: 360,
+      url: kakuyomuCoverFullUrl(coverUrl),
     );
   }
 

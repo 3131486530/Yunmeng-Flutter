@@ -371,7 +371,7 @@ class _KakuyomuPublicationPageState extends State<KakuyomuPublicationPage> {
     final int cursor = offset ~/ 130;
     final int end = cursor + 12;
     for (int i = cursor; i < end && i < items.length; i++) {
-      final String url = kakuyomuCoverThumbUrl(items[i].coverUrl);
+      final String url = kakuyomuCoverFullUrl(items[i].coverUrl);
       if (url.isEmpty || _prewarmedCovers.contains(url)) continue;
       // 翻得深了把记录清掉，别让集合一直涨；字节缓存本身另有上限
       if (_prewarmedCovers.length > 160) _prewarmedCovers.clear();
@@ -1602,8 +1602,7 @@ class _KakuyomuPublicationPageState extends State<KakuyomuPublicationPage> {
                 fit: StackFit.expand,
                 children: <Widget>[
                   KakuyomuCoverImage(
-                    url: kakuyomuCoverThumbUrl(publication.coverUrl),
-                    decodeWidth: 480,
+                    url: kakuyomuCoverFullUrl(publication.coverUrl),
                   ),
                   Positioned(
                     left: 6,
@@ -1823,8 +1822,7 @@ class _KakuyomuPublicationPageState extends State<KakuyomuPublicationPage> {
                     fit: StackFit.expand,
                     children: <Widget>[
                       KakuyomuCoverImage(
-                        url: kakuyomuCoverThumbUrl(publication.coverUrl),
-                        decodeWidth: 160,
+                        url: kakuyomuCoverFullUrl(publication.coverUrl),
                       ),
                       Positioned(
                         left: 3,
