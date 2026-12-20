@@ -4,14 +4,16 @@ import 'package:yunmeng/core/providers/riverpod/bookshelf_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/chapter_word_count_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/home_state_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/writing_stats_controller.dart';
+import 'package:yunmeng/core/services/writing_stats_service.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/core/utils/word_count_utils.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
+import 'stats_range_providers.dart';
 import 'widgets/widgets.dart';
 
 /// 码字统计页面
 ///
-/// 展示码字日历、今日数据、创作字数/时长折线图、数据总览。
+/// 展示今日概览、码字日历、字数趋势、速度与时长、作品字数排行与分布。
 /// 顶部提供书籍筛选（全部或指定书籍），所有区块联动该筛选。
 class StatsPage extends ConsumerStatefulWidget {
   const StatsPage({super.key});
@@ -27,6 +29,37 @@ class _StatsPageState extends ConsumerState<StatsPage>
   /// 两者都是"按天看码字强弱"的视图，合并到同一张卡片里切换，
   /// 避免同屏出现两张时间维度重复的大卡片。
   int _dayViewIndex = 0;
+
+  /// 今日概览的统计区间：0 = 今日，1 = 本周，2 = 本月，3 = 今年
+  int _overviewIndex = 0;
+
+  /// 字数趋势的视图：0 = 码字，1 = 变化，2 = 总字数
+  int _trendIndex = 0;
+
+  /// 字数趋势的时间窗口：0 = 近 7 天，1 = 近 30 天
+  int _trendRangeIndex = 0;
+
+  /// 速度与时长的视图：0 = 速度，1 = 时长
+  int _speedIndex = 0;
+
+  /// 速度与时长的时间窗口：0 = 近 7 天，1 = 近 30 天
+  int _speedRangeIndex = 0;
+
+  /// 作品字数的视图：0 = 排行，1 = 分布
+  int _rankIndex = 0;
+
+  /// 今日概览的区间文案与对应窗口标识
+  static const List<String> _overviewLabels = ['今日', '本周', '本月', '今年'];
+  static const List<String> _overviewWindows = [
+    'today',
+    'week',
+    'month',
+    'year',
+  ];
+
+  /// 趋势与速度卡片共用的近期窗口
+  static const List<String> _recentLabels = ['近 7 天', '近 30 天'];
+  static const List<String> _recentWindows = ['last7', 'last30'];
 
   @override
   void initState() {
@@ -52,6 +85,9 @@ class _StatsPageState extends ConsumerState<StatsPage>
       return;
     }
     ref.read(writingStatsProvider.notifier).refresh();
+    // 区间查询与作品排行走独立的异步数据源，一并失效避免展示旧值
+    ref.invalidate(statsRangeProvider);
+    ref.invalidate(bookWordRankProvider);
     // 今日章节字数由独立服务缓存，同步强制重载避免展示旧数据
     ref.read(chapterWordCountProvider.notifier).ensureLoaded(forceNotify: true);
   }
@@ -90,9 +126,49 @@ class _StatsPageState extends ConsumerState<StatsPage>
   ) {
     final colorScheme = Theme.of(context).colorScheme;
 
+    // 趋势与速度卡片的按天数据（按窗口缓存，切换标签不重复查询）
+    final trendRange = ref.watch(
+      statsRangeProvider(
+        StatsRangeRequest(
+          bookUuid: stats.selectedBookUuid,
+          window: _recentWindows[_trendRangeIndex],
+        ),
+      ),
+    );
+    final speedRange = ref.watch(
+      statsRangeProvider(
+        StatsRangeRequest(
+          bookUuid: stats.selectedBookUuid,
+          window: _recentWindows[_speedRangeIndex],
+        ),
+      ),
+    );
+    // 今日概览选「今日」时直接用已加载的当日记录，不必再查一次区间
+    final overviewRange = _overviewIndex == 0
+        ? null
+        : ref.watch(
+            statsRangeProvider(
+              StatsRangeRequest(
+                bookUuid: stats.selectedBookUuid,
+                window: _overviewWindows[_overviewIndex],
+              ),
+            ),
+          );
+    final rankAsync = ref.watch(bookWordRankProvider);
+
+    final List<DailyStat> trendStats =
+        trendRange.asData?.value ?? const <DailyStat>[];
+    final List<DailyStat> speedStats =
+        speedRange.asData?.value ?? const <DailyStat>[];
+    final List<DailyStat>? overviewStats = overviewRange?.asData?.value;
+    final List<BookWordEntry> rankEntries =
+        rankAsync.asData?.value ?? const <BookWordEntry>[];
+
     return RefreshIndicator(
       onRefresh: () async {
         await ref.read(writingStatsProvider.notifier).refresh();
+        ref.invalidate(statsRangeProvider);
+        ref.invalidate(bookWordRankProvider);
         // 章节字数由独立服务缓存，下拉刷新时同步重载
         await ref.read(chapterWordCountProvider.notifier).ensureLoaded(forceNotify: true);
       },
@@ -144,12 +220,14 @@ class _StatsPageState extends ConsumerState<StatsPage>
         ),
         const SizedBox(height: 16),
 
-        // 今日数据卡片
-        TodayStatsCard(
-          stat: stats.selectedDateStat,
-          consecutiveDays: stats.consecutiveDays,
-          includePasteWords: stats.includePasteWords,
-          dailyWordGoal: stats.dailyWordGoal,
+        // 今日概览：四指标 + 今日/本周/本月/今年 切换
+        TodayOverviewCard(
+          title: '今日概览',
+          metrics: _buildOverviewMetrics(stats, overviewStats),
+          rangeLabels: _overviewLabels,
+          rangeIndex: _overviewIndex,
+          onRangeChanged: (index) => setState(() => _overviewIndex = index),
+          tooltip: '码字字数含粘贴与设定字数，速度只按键盘字数计算',
         ),
         // 今日章节字数（仅开关开启时展示）
         if (stats.chapterWordCountEnabled) ...[
@@ -160,29 +238,85 @@ class _StatsPageState extends ConsumerState<StatsPage>
 
         // 码字日历 / 热力图：同一张卡片，标题右侧分段切换
         _buildDayViewCard(stats),
-        const SizedBox(height: 20),
+        const SizedBox(height: 12),
 
-        // 本周/本月切换
-        Row(
-          children: [
-            Text('创作趋势', style: context.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
-            const Spacer(),
-            SizedBox(width: 200, child: _buildRangeSelector(stats)),
-          ],
+        // 字数趋势：码字/变化/总字数 三档 + 近 7 天/近 30 天 切换
+        WordTrendCard(
+          stats: trendStats,
+          tabLabels: const ['码字', '变化', '总字数'],
+          tabIndex: _trendIndex,
+          onTabChanged: (index) => setState(() => _trendIndex = index),
+          rangeLabels: _recentLabels,
+          rangeIndex: _trendRangeIndex,
+          onRangeChanged: (index) => setState(() => _trendRangeIndex = index),
+          tooltip: '码字为当天净增字数，变化为较前一天多写或少写的字数',
         ),
         const SizedBox(height: 12),
 
-        // 字数统计图表 / 时长统计图表（纵向堆叠，保证图表绘图区宽度）
-        _buildWordCountChart(context, stats, colorScheme),
+        // 速度与时长：速度/时长 两档，共用同一份按天统计
+        SpeedDurationCard(
+          stats: speedStats,
+          tabLabels: const ['速度', '时长'],
+          tabIndex: _speedIndex,
+          onTabChanged: (index) => setState(() => _speedIndex = index),
+          rangeLabels: _recentLabels,
+          rangeIndex: _speedRangeIndex,
+          onRangeChanged: (index) => setState(() => _speedRangeIndex = index),
+          tooltip: '速度按每小时键盘字数计算，粘贴字数不计入',
+        ),
         const SizedBox(height: 12),
-        _buildDurationChart(context, stats, colorScheme),
-        const SizedBox(height: 16),
 
-        // 数据总览
-          OverviewCard(stats: stats.overviewStats),
+        // 作品字数排行 / 分布：排行看横向条形，分布看占比环形图
+        BookRankCard(
+          entries: rankEntries,
+          tabLabels: const ['排行', '分布'],
+          tabIndex: _rankIndex,
+          onTabChanged: (index) => setState(() => _rankIndex = index),
+          tooltip: '按各书累计码字字数统计，不含章节设定字数',
+        ),
         ],
       ),
     );
+  }
+
+  /// 今日概览的四个指标
+  ///
+  /// 选「今日」时直接用控制器已加载的当日记录；选其它区间时累加区间内每日记录，
+  /// 数据尚未返回时先给 0，避免卡片高度在加载前后跳动。
+  List<OverviewMetric> _buildOverviewMetrics(
+    WritingStatsState stats,
+    List<DailyStat>? rangeStats,
+  ) {
+    var wordsAdded = 0;
+    var typedWords = 0;
+    var durationSeconds = 0;
+    if (_overviewIndex == 0) {
+      final stat = stats.selectedDateStat;
+      wordsAdded = stat.wordsAdded;
+      typedWords = stat.typedWords;
+      durationSeconds = stat.durationSeconds;
+    } else if (rangeStats != null) {
+      for (final stat in rangeStats) {
+        wordsAdded += stat.wordsAdded;
+        typedWords += stat.typedWords;
+        durationSeconds += stat.durationSeconds;
+      }
+    }
+    return [
+      OverviewMetric(
+        label: '码字字数',
+        value: WordCountUtils.formatWordCountShort(wordsAdded, wanThreshold: 100000),
+      ),
+      OverviewMetric(label: '码字时长', value: _formatDurationText(durationSeconds)),
+      OverviewMetric(label: '码字速度', value: _formatSpeedText(typedWords, durationSeconds)),
+      OverviewMetric(label: '连续码字', value: '${stats.consecutiveDays} 天'),
+    ];
+  }
+
+  /// 速度文案：没记时长时不写 0 字/时，避免和"写了但很慢"混为一谈
+  String _formatSpeedText(int typedWords, int durationSeconds) {
+    if (durationSeconds <= 0) return '—';
+    return '${(typedWords * 3600 / durationSeconds).round()} 字/时';
   }
 
   /// 构建码字统计设置入口
@@ -241,7 +375,7 @@ class _StatsPageState extends ConsumerState<StatsPage>
   /// 构建日历 / 热力图卡片
   ///
   /// 日历看单月明细（带号数与达标勾），热力图看近一年的连续节奏，
-  /// 两者共用选中日期，切换时今日数据卡片跟随同一个日期。
+  /// 两者共用选中日期，切换时今日概览跟随同一个日期。
   Widget _buildDayViewCard(WritingStatsState stats) {
     return Card(
       margin: EdgeInsets.zero,
@@ -302,66 +436,6 @@ class _StatsPageState extends ConsumerState<StatsPage>
     );
   }
 
-  /// 构建本周/本月切换控件
-  Widget _buildRangeSelector(WritingStatsState stats) {
-    final int selectedIndex = switch (stats.chartRangeMode) {
-      ChartRangeMode.week => 0,
-      ChartRangeMode.month => 1,
-      ChartRangeMode.last30Days => 2,
-    };
-    return SegmentedControl(
-      labels: const ['本周', '本月', '30 天'],
-      selectedIndex: selectedIndex,
-      onChanged: (index) => ref
-          .read(writingStatsProvider.notifier)
-          .setChartRangeMode(switch (index) {
-            0 => ChartRangeMode.week,
-            1 => ChartRangeMode.month,
-            _ => ChartRangeMode.last30Days,
-          }),
-    );
-  }
-
-  /// 构建创作字数统计图表
-  Widget _buildWordCountChart(
-    BuildContext context,
-    WritingStatsState stats,
-    ColorScheme colorScheme,
-  ) {
-    return StatsChartCard(
-      title: '创作字数统计',
-      icon: Icons.show_chart_rounded,
-      points: _toWordCountPoints(stats.wordCountChartStats),
-      summaryText: _buildWordSummary(stats),
-      lineColor: colorScheme.primary,
-      valueLabel: '字数',
-      valueFormatter: _formatWordCountAxis,
-      tooltipValueFormatter: (v) => WordCountUtils.formatWordCountShort(v, wanThreshold: 100000),
-      // 设定每日目标后，在字数图上画出达标线，直观看出哪几天没写到
-      referenceValue: stats.hasDailyWordGoal ? stats.dailyWordGoal : null,
-      referenceLabel: '目标',
-    );
-  }
-
-  /// 构建创作时长统计图表
-  Widget _buildDurationChart(
-    BuildContext context,
-    WritingStatsState stats,
-    ColorScheme colorScheme,
-  ) {
-    return StatsChartCard(
-      title: '创作时长统计',
-      icon: Icons.timeline_rounded,
-      points: _toDurationPoints(stats.durationChartStats),
-      summaryText: _buildDurationSummary(stats),
-      lineColor: colorScheme.tertiary,
-      valueLabel: '时长',
-      valueFormatter: _formatDurationAxis,
-      // 字数图已区分轴与提示：时长图若不区分，短时长在提示框里会落到「0m」
-      tooltipValueFormatter: _formatDurationTooltip,
-    );
-  }
-
   /// 构建书籍筛选选项列表（含"全部书籍"）
   List<DropdownItem> _buildBookItems(BookshelfState bookshelf) {
     final items = <DropdownItem>[const DropdownItem(displayText: '全部书籍', value: '')];
@@ -369,84 +443,6 @@ class _StatsPageState extends ConsumerState<StatsPage>
       items.add(DropdownItem(displayText: book.title, value: book.uuid));
     }
     return items;
-  }
-
-  /// 将每日统计转为字数折线图数据点
-  List<ChartPoint> _toWordCountPoints(List stats) {
-    return stats.map((stat) {
-      return ChartPoint(label: '${stat.date.month}/${stat.date.day}', value: stat.wordsAdded);
-    }).toList();
-  }
-
-  /// 将每日统计转为时长折线图数据点
-  List<ChartPoint> _toDurationPoints(List stats) {
-    return stats.map((stat) {
-      return ChartPoint(label: '${stat.date.month}/${stat.date.day}', value: stat.durationSeconds);
-    }).toList();
-  }
-
-  /// 区间字数汇总：产量一行、质量与对比一行
-  ///
-  /// 折线只能看出形状，把结论直接写出来，避免每次都要靠肉眼估算；
-  /// 分成两行是因为单行塞下合计/日均/最高/有效/达标/环比后，窄屏会折成三行，
-  /// 环比数字混在数字堆里也很难一眼看出涨跌
-  String _buildWordSummary(WritingStatsState state) {
-    final stats = state.wordCountChartStats;
-    if (stats.isEmpty) return '';
-    final int dailyWordGoal = state.dailyWordGoal;
-    var total = 0;
-    var peak = 0;
-    var activeDays = 0;
-    var goalReachedDays = 0;
-    for (final stat in stats) {
-      total += stat.wordsAdded;
-      if (stat.wordsAdded > 0) activeDays++;
-      if (stat.wordsAdded > peak) peak = stat.wordsAdded;
-      if (dailyWordGoal > 0 && stat.wordsAdded >= dailyWordGoal) goalReachedDays++;
-    }
-    // 图表自身有空态提示，这里再写一遍会重复
-    if (total == 0) return '';
-    final average = total ~/ stats.length;
-    final goalText = dailyWordGoal > 0 ? ' · 达标 $goalReachedDays 天' : '';
-    final changeText = _buildChangeSuffix(total, state.previousPeriodWords);
-    return '合计 ${WordCountUtils.formatWordCountShort(total, wanThreshold: 100000)} 字'
-        ' · 日均 ${WordCountUtils.formatWordCountShort(average, wanThreshold: 100000)} 字'
-        '\n最高 ${WordCountUtils.formatWordCountShort(peak, wanThreshold: 100000)} 字'
-        ' · 有效 $activeDays 天$goalText$changeText';
-  }
-
-  /// 区间时长汇总：合计与日均一行，最长单日与环比一行
-  String _buildDurationSummary(WritingStatsState state) {
-    final stats = state.durationChartStats;
-    if (stats.isEmpty) return '';
-    var total = 0;
-    var peak = 0;
-    for (final stat in stats) {
-      total += stat.durationSeconds;
-      if (stat.durationSeconds > peak) peak = stat.durationSeconds;
-    }
-    // 图表自身有空态提示，这里再写一遍会重复
-    if (total == 0) return '';
-    final average = total ~/ stats.length;
-    final changeText =
-        _buildChangeSuffix(total, state.previousPeriodDurationSeconds);
-    return '合计 ${_formatDurationText(total)}'
-        ' · 日均 ${_formatDurationText(average)}'
-        '\n最长 ${_formatDurationText(peak)}$changeText';
-  }
-
-  /// 环比文案：与上一周期等长区间比较的增减幅度
-  ///
-  /// 上期没有产出时百分比没有意义（除以 0），改为直接标注「上期无记录」；
-  /// 变化不足 1% 时四舍五入会得到 0%，写成「+0%」会让人误以为数据没刷新
-  String _buildChangeSuffix(int current, int previous) {
-    if (previous <= 0) return ' · 上期无记录';
-    final int diff = current - previous;
-    if (diff == 0) return ' · 较上期持平';
-    final int percent = (diff * 100 / previous).round();
-    if (percent == 0) return ' · 较上期持平';
-    final String sign = percent > 0 ? '+' : '';
-    return ' · 较上期 $sign$percent%';
   }
 
   /// 汇总用时长文案（秒 -> "X 时 Y 分" / "Y 分" / "不足 1 分"）
@@ -457,32 +453,5 @@ class _StatsPageState extends ConsumerState<StatsPage>
     if (hours > 0) return '$hours 时 $minutes 分';
     if (minutes == 0) return '不足 1 分';
     return '$minutes 分';
-  }
-
-  /// Y 轴字数格式化（十万以上显示万）
-  ///
-  /// 阈值必须与 tooltip、区间汇总保持一致：默认的 1 万阈值会让同一张图里
-  /// 刻度显示「1.2万」而提示框显示「12000」，对照刻度估读时容易误判量级。
-  String _formatWordCountAxis(int value) =>
-      WordCountUtils.formatWordCountShort(value, wanThreshold: 100000);
-
-  /// Y 轴时长格式化（秒 -> 秒/分钟/小时）
-  ///
-  /// 不足 1 分钟不能整除成 0 分钟：刻度会退化成多个重复的「0m」，
-  /// 而 4 等分后小于 60 秒的刻度在短时长下很常见。
-  String _formatDurationAxis(int value) {
-    if (value <= 0) return '0';
-    if (value >= 3600) {
-      final hours = value / 3600.0;
-      return '${hours.toStringAsFixed(1).replaceAll(RegExp(r'\.0$'), '')}h';
-    }
-    if (value < 60) return '${value}s';
-    return '${value ~/ 60}m';
-  }
-
-  /// 时长 tooltip：不足 1 分钟保留秒，其余与区间汇总同口径
-  String _formatDurationTooltip(int value) {
-    if (value < 60) return '$value 秒';
-    return _formatDurationText(value);
   }
 }
