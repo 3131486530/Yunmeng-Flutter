@@ -34,6 +34,7 @@ class ReaderChapter {
     required this.title,
     required this.loadContent,
     this.saveContent,
+    this.prefetchContent,
     this.localize,
     this.localizeTitle,
   });
@@ -57,6 +58,12 @@ class ReaderChapter {
 
   /// 写回整章正文，返回是否成功；为空表示该章只读
   final Future<bool> Function(String content)? saveContent;
+
+  /// 预取用的正文读取入口，可空
+  ///
+  /// 必须与 [loadContent] 分开：翻到某一章时才该跑的东西（记进度、切翻译
+  /// 优先级、上报阅读统计）不能因为阅读页多读了一章而被触发。没给就不预取。
+  final Future<String> Function()? prefetchContent;
 
   /// 展示前加工：入参是 [loadContent] 的原始正文，返回要参与排版显示的正文
   ///
@@ -211,6 +218,21 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// [ReaderChapter.localize]，不用重新联网取正文。当前展示正文见 [_content]。
   final Map<int, String> _rawContentCache = <int, String>{};
 
+  /// 正文缓存最多留几章
+  ///
+  /// 一章正文几十 KB，整本通读会一直往上涨；只留最近读过的几章，
+  /// 前后翻页通常还在窗口内，翻远了再读一次也不亏。
+  static const int _rawCacheLimit = 8;
+
+  /// 正文缓存的访问顺序（最新写的在末尾），超出上限时从头部淘汰
+  final List<int> _rawCacheOrder = <int>[];
+
+  /// 正在预取正文的章节序号，避免同一章被重复请求
+  final Set<int> _prefetching = <int>{};
+
+  /// 相邻章节预取的延迟定时器
+  Timer? _prefetchTimer;
+
   /// 正文内容版本通知的合并定时器
   ///
   /// 后台翻译按批通知，一批几段会连着来好几次；这里合并成一次重排，
@@ -267,6 +289,10 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   int? _restoreParagraph;
 
   bool _loading = true;
+
+  /// 当前章正文是否取失败：失败时正文区给可点重试的提示，
+  /// 与「这章确实没有内容」区分开
+  bool _loadFailed = false;
 
   /// 顶部栏是否显示
   bool _chromeVisible = false;
@@ -423,6 +449,8 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     widget.contentRevision?.removeListener(_onContentRevision);
     _contentRevisionTimer?.cancel();
     _contentRevisionTimer = null;
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
     _translateStatusTimer?.cancel();
     _translateStatusTimer = null;
     _outlineKeywordSubscription?.close();
@@ -439,6 +467,8 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) return;
+    // 退到后台可能直接被系统回收，先把当前阅读位置写下去
+    _savePosition();
     if (!_ttsPlaying) return;
     // 退到后台或被其他应用覆盖时停止朗读，避免后台持续发声
     _tts.stop();
@@ -538,9 +568,40 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                               : Stack(
                                   children: <Widget>[
                                     Positioned.fill(child: _buildPages(context)),
+                                    // 正文取失败时给可点重试的提示：与「这章真没内容」
+                                    // 分开说，否则读者会以为整本书是空的
+                                    // 只让文字本身可点：整屏铺一层点击区会把
+                                    // 左右三分之一的翻页手势一起吞掉
+                                    if (_loadFailed)
+                                      Center(
+                                        child: GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: _reloadCurrentChapter,
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 24,
+                                              vertical: 12,
+                                            ),
+                                            child: Text(
+                                              '正文加载失败，点按重试',
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                fontFamily:
+                                                    SettingsService
+                                                        .instance
+                                                        .fontFamily,
+                                                fontSize: 14,
+                                                color: ColorUtils.getFontColorForTheme(
+                                                  context,
+                                                ).withValues(alpha: 0.6),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
                                     // 抓取失败或章节本身为空时正文区一片空白，
                                     // 读者分不清是在加载还是这章真没内容
-                                    if (_contentEmpty)
+                                    else if (_contentEmpty)
                                       Positioned.fill(
                                         child: IgnorePointer(
                                           child: Center(
@@ -565,7 +626,7 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                         ),
                         // 页码固定在页面右侧的底部不可见区域内，正文不越过该区域，页码不参与点击
                         // 听书控制条占据同一块底部区域时页码改由控制条显示，避免被盖住
-                        if (!_ttsBarVisible)
+                        if (!_ttsBarVisible && !_loading)
                           Positioned(
                             bottom: _pageNumberBottomOffset,
                             right: _horizontalPadding,
@@ -648,9 +709,12 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     _selectedParagraph = null;
     _selectionBarVisible = false;
     String? raw = _rawContentCache[target];
+    // 取正文失败与「这章本来没内容」在界面上都是空正文，但前者要能重试
+    bool failed = false;
     if (raw == null) {
       setState(() {
         _loading = true;
+        _loadFailed = false;
         _chapterIndex = target;
         _content = null;
         _pages = const <ReaderPageSlice>[];
@@ -660,9 +724,10 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
         raw = await widget.chapters[target].loadContent();
       } catch (_) {
         raw = '';
+        failed = true;
       }
       // 原始正文单独存一份：译文陆续就绪时对它重新加工即可换出中文
-      _rawContentCache[target] = raw;
+      _cacheRawContent(target, raw);
     }
     // 已有更新的换章请求：本次结果作废，但仍保留上面的缓存写入
     if (!mounted || requestId != _loadRequestId) return;
@@ -683,10 +748,86 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       _chapterIndex = target;
       _content = display;
       _loading = false;
+      _loadFailed = failed;
       _pages = const <ReaderPageSlice>[];
       _paginationSignature = '';
-      _pageIndex = 0;
+      // 只有真换章才回到章首：目录里点当前正在读的章，位置应当留在原处
+      if (chapterChanged) _pageIndex = 0;
     });
+    // 首屏渲染稳定后再悄悄备好前后两章，翻过去就不用等读取
+    _prefetchNeighbors(target);
+  }
+
+  /// 写入原始正文缓存，并按上限淘汰最久未读的章节
+  void _cacheRawContent(int chapter, String raw) {
+    _rawContentCache[chapter] = raw;
+    _rawCacheOrder
+      ..remove(chapter)
+      ..add(chapter);
+    while (_rawCacheOrder.length > _rawCacheLimit &&
+        _rawCacheOrder.length > 1) {
+      final int evicted = _rawCacheOrder.removeAt(0);
+      // 正在读的这一章无论如何都留着，宁可多占一章内存
+      if (evicted == _chapterIndex) {
+        _rawCacheOrder.add(evicted);
+        continue;
+      }
+      _rawContentCache.remove(evicted);
+    }
+  }
+
+  /// 预取相邻章节正文
+  ///
+  /// 只取正文、不做加工：加工会顺带把段落送进翻译队列，那是翻译策略的事，
+  /// 不该由阅读页代决定。取失败静默丢弃，翻过去时 [_loadChapter] 会再取一次。
+  void _prefetchNeighbors(int chapter) {
+    final List<int> targets = <int>[chapter + 1, chapter - 1]
+        .where((int i) => i >= 0 && i < widget.chapters.length)
+        // 只认调用方显式给出的无副作用入口：loadContent 可能顺带记进度、
+        // 切翻译优先级，预取借用它就会把续读点和译文优先级一起带偏
+        .where((int i) => widget.chapters[i].prefetchContent != null)
+        .where((int i) => !_rawContentCache.containsKey(i))
+        .where((int i) => !_prefetching.contains(i))
+        .toList();
+    if (targets.isEmpty) return;
+    _prefetchTimer?.cancel();
+    // 刚换章时先让首屏排版与落位跑完，别和当前章抢同一个读盘/网络
+    _prefetchTimer = Timer(const Duration(milliseconds: 800), () {
+      _prefetchTimer = null;
+      _runPrefetch(targets);
+    });
+  }
+
+  /// 串行执行预取：一章读完再读下一章，避免并发把当前页拖慢
+  Future<void> _runPrefetch(List<int> targets) async {
+    for (final int index in targets) {
+      if (!mounted) return;
+      if (_rawContentCache.containsKey(index)) continue;
+      if (_prefetching.contains(index)) continue;
+      final Future<String> Function()? loader =
+          widget.chapters[index].prefetchContent;
+      if (loader == null) continue;
+      _prefetching.add(index);
+      try {
+        final String raw = await loader();
+        // 页面已经退出就不再往缓存里塞，直接丢弃
+        if (!mounted) return;
+        _cacheRawContent(index, raw);
+      } catch (_) {
+        // 预取失败不影响正常阅读，翻到该章时会重新加载
+      } finally {
+        _prefetching.remove(index);
+      }
+    }
+  }
+
+  /// 正文取失败后的重试入口：丢掉该章缓存重新加载
+  Future<void> _reloadCurrentChapter() async {
+    if (_loading) return;
+    if (_chapterIndex < 0 || _chapterIndex >= widget.chapters.length) return;
+    _rawContentCache.remove(_chapterIndex);
+    _rawCacheOrder.remove(_chapterIndex);
+    await _loadChapter(_chapterIndex);
   }
 
   /// 把某章原始正文加工成展示正文
@@ -1087,7 +1228,11 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// 需要给一句说明；加载中不算空，避免闪一下提示。
   bool get _contentEmpty {
     final String? content = _content;
-    return !_loading && content != null && content.trim().isEmpty;
+    // 取失败另有提示与重试入口，这里只表示「这章确实没内容」
+    return !_loading &&
+        !_loadFailed &&
+        content != null &&
+        content.trim().isEmpty;
   }
 
   /// 重新分页（仅在章节、尺寸或排版设置变化时执行）

@@ -44,6 +44,9 @@ Future<void> openReadingModeForChapter(
         (ChapterModel chapter) => ReaderChapter(
           title: chapter.title.isEmpty ? '未命名章节' : chapter.title,
           loadContent: () => _readChapterContentForReader(provider, chapter),
+          // 阅读正文是纯读，直接复用给相邻章预取：翻过去不用再等一次读盘
+          prefetchContent: () =>
+              _readChapterContentForReader(provider, chapter),
           saveContent: (String content) => _writeChapterContentFromReader(provider, chapter, content),
         ),
       )
