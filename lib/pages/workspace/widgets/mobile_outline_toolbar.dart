@@ -23,6 +23,7 @@ import 'package:yunmeng/pages/workspace/widgets/quick_phrase_popup.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 键盘工具栏与二级面板的高度
 const double _barHeight = 42;
@@ -263,7 +264,14 @@ class _MobileOutlineToolbarState extends ConsumerState<MobileOutlineToolbar>
   @override
   Widget build(BuildContext context) {
     // 切换标签页时重新判断显隐
-    ref.watch(workspaceStateProvider);
+    // 切换标签页时重新判断显隐：只监听当前标签身份与书名
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.currentTab?.id,
+        workspace?.currentTab?.type,
+        workspace?.bookTitle,
+      ),
+    );
     final String? currentTabId = ref.read(workspaceStateProvider).instance
         .currentTab
         ?.id;

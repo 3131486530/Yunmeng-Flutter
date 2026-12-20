@@ -5,6 +5,7 @@ import 'panels/chapter_panel.dart';
 import 'panels/setting_panel.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 工作台左侧边栏组件
 /// 
@@ -75,7 +76,17 @@ class _LeftSidebarState extends ConsumerState<LeftSidebar> with TickerProviderSt
     super.didChangeDependencies();
     
     // 监听 Provider 中的选中索引变化，同步更新 PageView
-    final provider = ref.watch(workspaceStateProvider).instance;
+    // 只监听左侧栏自身状态与当前标签身份：正文输入、其它面板状态变化不再重建侧栏
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.leftSidebarSelectedIndex ?? -1,
+        workspace?.isLeftSidebarExpanded ?? false,
+        workspace?.leftSidebarWidth ?? 0.0,
+        workspace?.currentTab?.id,
+        workspace?.currentTab?.type,
+      ),
+    );
+    final provider = ref.read(workspaceStateProvider).instance;
     if (provider.leftSidebarSelectedIndex != _currentPageIndex && !_isProgrammaticPageChange) {
       _syncPageFromProvider(provider.leftSidebarSelectedIndex);
     }
@@ -127,7 +138,14 @@ class _LeftSidebarState extends ConsumerState<LeftSidebar> with TickerProviderSt
 
   @override
   Widget build(BuildContext context) {
-    final workspaceProvider = ref.watch(workspaceStateProvider).instance;
+    // 与 didChangeDependencies 使用同一组布局切片：展开状态与宽度变化才重建
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.isLeftSidebarExpanded ?? false,
+        workspace?.leftSidebarWidth ?? 0.0,
+      ),
+    );
+    final workspaceProvider = ref.read(workspaceStateProvider).instance;
 
     // 强制展开时（移动端以抽屉展示）直接铺满父级约束，
     // 抽屉宽度与侧边栏配置宽度不一致，无需参与宽度与展开动画；

@@ -18,6 +18,7 @@ import 'package:re_editor/re_editor.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/settings_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 快捷操作按钮尺寸
 const double _buttonSize = 42;
@@ -438,7 +439,14 @@ class _MobileQuickInputBarState extends ConsumerState<MobileQuickInputBar>
       (previous, next) => _onSettingsChanged(),
     );
     // 切换标签页时重新判断显隐
-    ref.watch(workspaceStateProvider).instance;
+    // 切换标签页时重新判断显隐：只监听当前标签身份与最近输入区状态
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.currentTab?.id,
+        workspace?.currentTab?.type,
+        workspace?.hasRecentEditorInput,
+      ),
+    );
 
     if (!_shouldShow) return const SizedBox.shrink();
 

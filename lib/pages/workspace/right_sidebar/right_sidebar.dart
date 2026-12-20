@@ -12,6 +12,7 @@ import 'panels/history_panel.dart';
 import 'panels/tools_panel.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 工作台右侧边栏
 ///
@@ -78,7 +79,13 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
   void didChangeDependencies() {
     super.didChangeDependencies();
     // 强制展开时（移动端以抽屉展示）忽略 Provider 的收起状态
-    final isExpanded = widget.forceExpanded || ref.watch(workspaceStateProvider).instance.isRightSidebarExpanded;
+    // 只监听展开状态：保存、查找刷新、搜索分批到达等其它通知不再重建侧边栏
+    ref.watchWorkspaceSlice(
+      (workspace) => workspace?.isRightSidebarExpanded ?? false,
+    );
+    final isExpanded =
+        widget.forceExpanded ||
+        ref.read(workspaceStateProvider).instance.isRightSidebarExpanded;
 
     // 首次同步：直接将动画控制器跳到目标值，不播放动画
     if (_isFirstSync) {
@@ -109,7 +116,14 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
 
   @override
   Widget build(BuildContext context) {
-    final workspaceProvider = ref.watch(workspaceStateProvider).instance;
+    // 只监听右侧栏自身的布局切片，工作区其它通知不再触发整栏重建
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.isRightSidebarExpanded ?? false,
+        workspace?.rightSidebarWidth ?? 0.0,
+      ),
+    );
+    final workspaceProvider = ref.read(workspaceStateProvider).instance;
     final isExpanded = widget.forceExpanded || workspaceProvider.isRightSidebarExpanded;
 
     return LayoutBuilder(
@@ -159,7 +173,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
   /// 构建展开状态的右侧边栏
   Widget _buildExpandedSidebar(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final workspaceProvider = ref.watch(workspaceStateProvider).instance;
+    final workspaceProvider = ref.read(workspaceStateProvider).instance;
 
     return Container(
       // 移动端抽屉内由外层 Material 外壳统一提供底色与圆角，

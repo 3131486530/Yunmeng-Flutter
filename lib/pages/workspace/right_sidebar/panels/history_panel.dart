@@ -7,6 +7,7 @@ import 'package:yunmeng/shared/widgets/widgets.dart';
 import '../widgets/right_sidebar_widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 历史版本面板
 ///
@@ -57,7 +58,14 @@ class _HistoryPanelState extends ConsumerState<HistoryPanel> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     // 检测标签页切换，自动刷新备份列表
-    final tab = ref.watch(workspaceStateProvider).instance.currentTab;
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.currentTab,
+        workspace?.currentTab?.title,
+        workspace?.currentTab?.originalChapterTitle,
+      ),
+    );
+    final tab = ref.read(workspaceStateProvider).instance.currentTab;
     if (tab?.id != _currentTabId) {
       _currentTabId = tab?.id;
       _loadBackups();
@@ -69,7 +77,15 @@ class _HistoryPanelState extends ConsumerState<HistoryPanel> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final provider = ref.watch(workspaceStateProvider).instance;
+    // 只监听当前标签身份：历史条目在本地状态里维护，不依赖工作区整体通知
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.currentTab,
+        workspace?.currentTab?.title,
+        workspace?.currentTab?.originalChapterTitle,
+      ),
+    );
+    final provider = ref.read(workspaceStateProvider).instance;
     final tab = provider.currentTab;
 
     return Container(
@@ -219,7 +235,7 @@ class _HistoryPanelState extends ConsumerState<HistoryPanel> {
   /// 构建单条备份记录项
   Widget _buildBackupItem(BuildContext context, BackupRecord record, ColorScheme colorScheme) {
     // 判断当前备份记录是否被选中（正在预览中）
-    final provider = ref.watch(workspaceStateProvider).instance;
+    final provider = ref.read(workspaceStateProvider).instance;
     final currentTab = provider.currentTab;
     final isSelected = currentTab?.type == EditorTabType.backupPreview &&
         currentTab?.backupFilePath == record.filePath;
