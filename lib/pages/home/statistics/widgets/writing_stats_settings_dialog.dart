@@ -6,9 +6,9 @@ import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
 import 'package:yunmeng/shared/widgets/qw_text_field.dart';
 
-/// 显示码字统计设置弹窗
+/// 显示字数统计设置弹窗
 ///
-/// 集中管理码字统计的设置：每日字数目标、是否包含粘贴字数、是否包含设定字数、
+/// 集中管理字数统计的设置：每日字数目标、是否包含粘贴字数、是否包含设定字数、
 /// 是否记录今日章节字数，以及空闲判定时间。
 Future<void> showWritingStatsSettingsDialog({
   required BuildContext context,
@@ -25,7 +25,7 @@ Future<void> showWritingStatsSettingsDialog({
 
 /// 统计设置弹窗内容
 ///
-/// 各项设置直接读写全局码字统计状态，弹窗本身不持有状态实例
+/// 各项设置直接读写全局字数统计状态，弹窗本身不持有状态实例
 class _WritingStatsSettingsContent extends ConsumerStatefulWidget {
   const _WritingStatsSettingsContent();
 

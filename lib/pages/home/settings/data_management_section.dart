@@ -52,7 +52,7 @@ class _DirUsage {
 /// - 汇总数据、缓存、备份、回收站四处占用，便于整体判断存储压力
 /// - 展示各目录的占用体积，支持手动重新统计与复制数据目录路径
 /// - 展示自动备份策略（开关、间隔、保留天数），改动仍在编辑器侧栏执行
-/// - 清除缓存文件、重置码字统计、清除所有备份文件
+/// - 清除缓存文件、重置字数统计、清除所有备份文件
 class DataManagementSection extends ConsumerStatefulWidget {
   const DataManagementSection({super.key});
 
@@ -308,12 +308,12 @@ class _DataManagementSectionState
     );
   }
 
-  /// 重置码字统计数据：清空全部码字统计记录
+  /// 重置字数统计数据：清空全部字数统计记录
   Widget _buildResetStatsTile(BuildContext context) {
     return SettingTile(
       icon: Icons.restart_alt_outlined,
-      title: '重置码字统计数据',
-      subtitle: '清空所有书籍的码字统计记录，操作不可恢复',
+      title: '重置字数统计数据',
+      subtitle: '清空所有书籍的字数统计记录，操作不可恢复',
       accentColor: Theme.of(context).colorScheme.error,
       trailing: const Icon(Icons.chevron_right, size: 20),
       onTap: () => _confirmResetStats(context),
@@ -379,11 +379,11 @@ class _DataManagementSectionState
     return removed;
   }
 
-  /// 显示重置码字统计数据的确认对话框
+  /// 显示重置字数统计数据的确认对话框
   void _confirmResetStats(BuildContext context) {
     showConfirmDialog(
       context: context,
-      title: '重置码字统计数据',
+      title: '重置字数统计数据',
       description: '将清空所有书籍的累计码字字数、时长等统计记录，此操作不可恢复。',
       type: ConfirmType.delete,
       confirmText: '重置',
@@ -402,7 +402,7 @@ class _DataManagementSectionState
           await ref.read(writingStatsProvider.notifier).refresh();
         }
         if (!context.mounted) return;
-        SnackBarService.showSuccess(context, '码字统计数据已重置');
+        SnackBarService.showSuccess(context, '字数统计数据已重置');
       },
     );
   }

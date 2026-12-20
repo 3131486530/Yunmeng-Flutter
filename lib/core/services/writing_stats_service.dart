@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:yunmeng/core/data/drift_store.dart';
 import 'package:yunmeng/core/models/writing_stat.dart';
 
-/// 单日码字统计结果
+/// 单日字数统计结果
 class DailyStat {
   /// 统计日期（归一化为当天零点）
   final DateTime date;
@@ -132,7 +132,7 @@ class OverviewStats {
       );
 }
 
-/// 码字统计服务
+/// 字数统计服务
 ///
 /// 单例模式，负责读写 [WritingStatModel] 数据：
 /// - 记录章节保存时的字数增量
@@ -206,12 +206,12 @@ class WritingStatsService {
     });
   }
 
-  /// 清空所有码字统计数据
+  /// 清空所有字数统计数据
   ///
   /// 删除全部书籍的历史统计记录，操作不可恢复
   Future<void> clearAllStats() async {
     await DriftStore.instance.clearWritingStats();
-    debugPrint('已清空所有码字统计数据');
+    debugPrint('已清空所有字数统计数据');
   }
 
   // ================= 查询方法 =================

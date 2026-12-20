@@ -142,10 +142,10 @@ class _HelpPageState extends ConsumerState<HelpPage> {
     ),
     _HelpEntry(
       icon: Icons.bar_chart_rounded,
-      title: '码字统计',
+      title: '字数统计',
       points: [
         '底部导航「统计」汇总每日与每部作品的码字量，可以回看自己的更新节奏。',
-        '工具栏「码字统计」随时查看当天进度，不必离开工作台。',
+        '工具栏「字数统计」随时查看当天进度，不必离开工作台。',
       ],
     ),
     _HelpEntry(

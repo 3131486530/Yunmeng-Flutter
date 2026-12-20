@@ -241,7 +241,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
           // 弹性空间，将关闭按钮推到右侧
           const Spacer(),
 
-          // 显示设置按钮（工具面板与码字统计面板显示），点击展开下拉菜单配置区块显示与顺序
+          // 显示设置按钮（工具面板与字数统计面板显示），点击展开下拉菜单配置区块显示与顺序
           if (sidebarType == RightSidebarType.tools ||
               sidebarType == RightSidebarType.stats)...[
             _buildDisplaySettingsButton(context, sidebarType),
@@ -335,7 +335,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
   /// 构建显示设置按钮及其下拉菜单
   ///
   /// 点击图标按钮展开 [ToolsDisplaySettings] 菜单，配置功能区与信息区块
-  /// 的显示开关及各自区域内的顺序。码字统计面板不展示功能区，
+  /// 的显示开关及各自区域内的顺序。字数统计面板不展示功能区，
   /// 对应菜单中也隐藏功能区的配置项。
   Widget _buildDisplaySettingsButton(BuildContext context, RightSidebarType sidebarType) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -434,7 +434,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
       case RightSidebarType.backup:
         return '备份设置';
       case RightSidebarType.stats:
-        return '码字统计';
+        return '字数统计';
     }
   }
 
@@ -464,7 +464,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
           sectionOrder: _toolsSectionOrder,
         );
       case RightSidebarType.stats:
-        // 码字统计面板：复用工具面板的信息区块，隐藏顶部功能区
+        // 字数统计面板：复用工具面板的信息区块，隐藏顶部功能区
         return ToolsPanel(
           functionOrder: _toolsFunctionOrder,
           sectionOrder: _toolsSectionOrder,
@@ -495,7 +495,7 @@ class _RightSidebarState extends ConsumerState<RightSidebar>
         SettingsService.instance.resetBackupSettings();
         break;
       case RightSidebarType.stats:
-        // 码字统计面板无需重置
+        // 字数统计面板无需重置
         break;
     }
   }

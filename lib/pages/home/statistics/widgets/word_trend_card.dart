@@ -188,7 +188,7 @@ class WordTrendCard extends StatelessWidget {
       if (stat.wordsAdded > peak) peak = stat.wordsAdded;
       if (stat.wordsAdded > 0) activeDays++;
     }
-    final average = total ~/ stats.length;
+    final average = stats.isEmpty ? 0 : total ~/ stats.length;
     return '合计 ${WordCountUtils.formatWordCountShort(total, wanThreshold: 100000)} 字'
         ' · 日均 ${WordCountUtils.formatWordCountShort(average, wanThreshold: 100000)} 字'
         ' · 峰值 ${WordCountUtils.formatWordCountShort(peak, wanThreshold: 100000)} 字'

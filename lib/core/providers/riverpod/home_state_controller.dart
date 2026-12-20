@@ -5,7 +5,7 @@ import 'package:yunmeng/core/constants/material_icons.dart';
 // 应用页面枚举，定义所有可用的页面及其导航标题、图标
 enum HomePageEnum {
   bookshelf(0, '书架', Icons.auto_stories_rounded),
-  stats(1, '码字统计', Icons.bar_chart_rounded, navLabel: '统计'),
+  stats(1, '字数统计', Icons.bar_chart_rounded, navLabel: '统计'),
   recycle(2, '回收站', MaterialIcons.delete),
   cloudSync(3, '云同步', Icons.cloud_outlined),
   settings(4, '设置', Icons.settings_rounded),

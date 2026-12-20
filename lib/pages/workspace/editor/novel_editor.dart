@@ -266,7 +266,7 @@ class NovelEditorState extends ConsumerState<NovelEditor> with WidgetsBindingObs
   /// 待消费的编辑事件类型
   ///
   /// 程序化编辑（撤销、粘贴、剪切等）在执行前先置入类型，
-  /// 由内容变化监听消费，从而把事件来源准确传给码字统计。
+  /// 由内容变化监听消费，从而把事件来源准确传给字数统计。
   NovelEditType? _pendingEditType;
 
   /// 章节标题的撤销/重做历史
@@ -1836,7 +1836,7 @@ class NovelEditorState extends ConsumerState<NovelEditor> with WidgetsBindingObs
   ///
   /// 移动端长按选中文本后回调此方法，返回 Flutter 自适应工具栏，
   /// 外观与按钮文案交由平台渲染；按钮动作复用编辑器既有实现，
-  /// 使剪切、粘贴等操作与码字统计、剪贴板处理保持一致。
+  /// 使剪切、粘贴等操作与字数统计、剪贴板处理保持一致。
   Widget _buildMobileSelectionToolbar({
     required BuildContext context,
     required TextSelectionToolbarAnchors anchors,
@@ -2561,9 +2561,9 @@ class NovelEditorState extends ConsumerState<NovelEditor> with WidgetsBindingObs
 /// 编辑器文本变化事件类型
 ///
 /// 用于在编辑器拦截层（粘贴、撤销、恢复、剪切、删除、键盘输入）
-/// 明确区分事件来源，供码字统计模块按类型分别处理：
-/// - keyboard/paste/cut/delete 参与码字统计
-/// - undo/redo 不参与码字统计（仅同步基线，避免影响今日码字与码字速度）
+/// 明确区分事件来源，供字数统计模块按类型分别处理：
+/// - keyboard/paste/cut/delete 参与字数统计
+/// - undo/redo 不参与字数统计（仅同步基线，避免影响今日码字与码字速度）
 enum NovelEditType {
   /// 键盘输入（含 Backspace/Delete 键删除）
   keyboard,
@@ -2577,10 +2577,10 @@ enum NovelEditType {
   /// 删除选中文本（右键菜单触发）
   delete,
 
-  /// 撤销（不参与码字统计）
+  /// 撤销（不参与字数统计）
   undo,
 
-  /// 恢复（不参与码字统计）
+  /// 恢复（不参与字数统计）
   redo,
 }
 

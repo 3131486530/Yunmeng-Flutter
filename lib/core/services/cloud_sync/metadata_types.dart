@@ -39,7 +39,7 @@ const String kGroupsCollection = 'groups';
 /// 使调整顺序不会改变「最近编辑」，同时排序结果仍能参与同步合并
 const String kOrderUpdatedAtField = 'orderUpdatedAt';
 
-/// 码字统计集合名
+/// 字数统计集合名
 const String kStatsCollection = 'stats';
 
 /// 自定义词典集合名
@@ -454,9 +454,9 @@ final MetadataEntityType _groupsType = MetadataEntityType(
   },
 );
 
-// ================= 码字统计 =================
+// ================= 字数统计 =================
 
-/// 生成码字统计的稳定标识
+/// 生成字数统计的稳定标识
 ///
 /// 统计以「书籍 + 日期」为粒度，不存在天然的主键字段，因此由两者组合而成
 String _statKeyOf(Map<String, dynamic> json) {
@@ -465,7 +465,7 @@ String _statKeyOf(Map<String, dynamic> json) {
   return '$bookUuid@$date';
 }
 
-/// 生成码字统计用于本地匹配的归一化标识
+/// 生成字数统计用于本地匹配的归一化标识
 ///
 /// 云端 key 必须保持 [statKeyOf] 的原始形态以兼容既有同步文件；
 /// 但匹配本地记录时若直接比较原始日期字符串，同日不同表示

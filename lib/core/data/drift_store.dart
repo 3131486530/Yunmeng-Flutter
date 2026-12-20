@@ -538,9 +538,9 @@ class DriftStore {
     return (db.delete(db.recycleItems)..where((t) => t.id.isIn(targets))).go();
   }
 
-  // ================= 码字统计表 =================
+  // ================= 字数统计表 =================
 
-  /// 全部码字统计（按日期升序）
+  /// 全部字数统计（按日期升序）
   Future<List<WritingStatModel>> allWritingStats() async {
     final db = await _database();
     final query = db.select(db.writingStats)
@@ -549,7 +549,7 @@ class DriftStore {
     return rows.map(writingStatFromDrift).toList();
   }
 
-  /// 区间 [start, end] 内按整天的码字统计，[bookUuid] 为空表示全部书籍
+  /// 区间 [start, end] 内按整天的字数统计，[bookUuid] 为空表示全部书籍
   ///
   /// 按「整天范围」查而不是零点精确匹配，
   /// 历史上带时分秒的记录也能命中。
@@ -584,14 +584,14 @@ class DriftStore {
     return stats.isEmpty ? null : stats.first;
   }
 
-  /// 写入（或覆盖）一条码字统计，新记录回填 id
+  /// 写入（或覆盖）一条字数统计，新记录回填 id
   Future<void> saveWritingStat(WritingStatModel value) async {
     final db = await _database();
     final id = await _write(db, db.writingStats, writingStatDriftValues(value));
     if (value.id <= 0) value.id = id;
   }
 
-  /// 批量写入码字统计（同一事务内）
+  /// 批量写入字数统计（同一事务内）
   Future<void> saveWritingStats(List<WritingStatModel> values) async {
     if (values.isEmpty) return;
     final db = await _database();
@@ -604,13 +604,13 @@ class DriftStore {
     });
   }
 
-  /// 清空全部码字统计，返回删除行数
+  /// 清空全部字数统计，返回删除行数
   Future<int> clearWritingStats() async {
     final db = await _database();
     return db.delete(db.writingStats).go();
   }
 
-  /// 批量按 id 删除码字统计，返回删除行数
+  /// 批量按 id 删除字数统计，返回删除行数
   Future<int> deleteWritingStats(List<int> ids) async {
     final targets = ids.where((id) => id > 0).toList();
     if (targets.isEmpty) return 0;

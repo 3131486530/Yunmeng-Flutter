@@ -43,7 +43,7 @@ class EditorContainer extends ConsumerStatefulWidget {
 }
 
 class _EditorContainerState extends ConsumerState<EditorContainer> {
-  /// 选区删除不计入码字统计的字数阈值
+  /// 选区删除不计入字数统计的字数阈值
   ///
   /// 一次性删除（如选中一段文本后删除/剪切）字数超过此阈值时，视为清理操作而非创作过程的修改，
   /// 不参与今日码字与码字速度统计，但仍同步基线以保持后续统计正确。
@@ -244,7 +244,7 @@ class _EditorContainerState extends ConsumerState<EditorContainer> {
 
       // 加载完成后更新字数统计
       tab.updateWordCount();
-      // 初始化码字统计基线：以当前字数为基线，recorded 归零
+      // 初始化字数统计基线：以当前字数为基线，recorded 归零
       // 后续编辑事件基于此基线计算 currentNet，避免删除旧内容被错误计入今日码字
       tab.sessionBaselineWordCount = tab.wordCount;
       tab.recordedSessionWords = 0;
@@ -597,7 +597,7 @@ class _EditorContainerState extends ConsumerState<EditorContainer> {
     );
   }
 
-  /// 记录设定项的字数变化到码字统计
+  /// 记录设定项的字数变化到字数统计
   ///
   /// 以标签页的码字基线计算本次净增字数，增量按键盘输入计入会话统计；
   /// 关闭「包含设定字数」时只同步基线，不写入统计。
@@ -715,7 +715,7 @@ class _EditorContainerState extends ConsumerState<EditorContainer> {
           // 大纲内容异步加载完成后，若查找替换栏处于打开状态则刷新查找结果，
           // 并通知等待内容就绪的调用方（如全文搜索跳转）
           onContentLoaded: () {
-            // 以加载完成时的字数为码字统计基线，加载前的字数不计入码字
+            // 以加载完成时的字数为字数统计基线，加载前的字数不计入码字
             tab.sessionBaselineWordCount = tab.wordCount;
             tab.recordedSessionWords = 0;
             tab.sessionBaselineInitialized = true;
@@ -734,7 +734,7 @@ class _EditorContainerState extends ConsumerState<EditorContainer> {
             }
             // 文本或节点结构变化后重新计算查找匹配，使高亮始终基于当前文本
             provider.refreshFindIfVisible();
-            // 内容变化计入码字统计（关闭设定字数时只同步基线）
+            // 内容变化计入字数统计（关闭设定字数时只同步基线）
             _recordSettingWordsChange(tab, provider);
             // 触发自动保存（不含设定字数时，设定编辑不参与码字时长计时）
             provider.triggerAutoSave(
@@ -829,7 +829,7 @@ class _EditorContainerState extends ConsumerState<EditorContainer> {
                   tab.recordedSessionWords = currentNet;
                 } else if (delta != 0) {
                   // 判断是否为大规模删除：选区一次性删除/剪切字数超过阈值时，视为清理操作而非创作过程的修改
-                  // 此时跳过码字统计上报，避免今日码字因清理操作而回退；但仍同步 recordedSessionWords，
+                  // 此时跳过字数统计上报，避免今日码字因清理操作而回退；但仍同步 recordedSessionWords，
                   // 否则下次输入时会把这次删除的字数错误计入统计
                   final bool isLargeDeletion =
                       delta < -_largeDeletionThreshold &&

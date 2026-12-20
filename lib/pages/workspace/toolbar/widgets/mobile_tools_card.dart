@@ -35,7 +35,7 @@ enum MobileToolAction {
   /// 导出本章
   exportChapter,
 
-  /// 码字统计
+  /// 字数统计
   writingStats,
 
   /// 阅读模式
@@ -105,7 +105,7 @@ class MobileToolsCard extends StatelessWidget {
         Icons.file_download_outlined,
         '导出本章',
       ),
-      _ToolEntry(MobileToolAction.writingStats, Icons.insights_rounded, '码字统计'),
+      _ToolEntry(MobileToolAction.writingStats, Icons.insights_rounded, '字数统计'),
       _ToolEntry(
         MobileToolAction.readMode,
         Icons.auto_stories_outlined,
@@ -412,7 +412,7 @@ Future<void> handleMobileToolAction(
       _exportCurrentChapter(context, provider);
       break;
     case MobileToolAction.writingStats:
-      // 在右侧边栏中展示码字统计
+      // 在右侧边栏中展示字数统计
       provider.openRightSidebar(RightSidebarType.stats);
       break;
     case MobileToolAction.copyChapter:

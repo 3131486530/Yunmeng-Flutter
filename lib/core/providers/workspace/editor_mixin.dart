@@ -159,7 +159,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
 
   // ================= 码字会话追踪器 =================
 
-  /// 当前会话的码字统计追踪器，工作台初始化时创建
+  /// 当前会话的字数统计追踪器，工作台初始化时创建
   WritingSessionTracker? _sessionTracker;
 
   /// 获取码字会话追踪器

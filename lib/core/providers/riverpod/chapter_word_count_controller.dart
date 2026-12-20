@@ -232,8 +232,8 @@ class ChapterWordCountController extends Notifier<ChapterWordCountState> {
 
   /// 清空今日记录
   ///
-  /// 重置码字统计数据时一并调用：今日章节字数是独立持久化的一份记录，
-  /// 不随码字统计主库一起清空，必须显式重置。
+  /// 重置字数统计数据时一并调用：今日章节字数是独立持久化的一份记录，
+  /// 不随字数统计主库一起清空，必须显式重置。
   Future<void> clear() async {
     // 取消挂起的写盘，避免清空后定时器又把数据写回
     _persistTimer?.cancel();

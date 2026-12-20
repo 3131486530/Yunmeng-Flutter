@@ -6,7 +6,7 @@ import 'package:yunmeng/shared/widgets/widgets.dart';
 ///
 /// 不同分组的显示项各自维护显示顺序，互不影响：
 /// - [function]：功能区（随机取名、敏感词）
-/// - [section]：信息区块（书籍信息、码字统计）
+/// - [section]：信息区块（书籍信息、字数统计）
 enum ToolsSectionGroup {
   /// 功能区
   function,
@@ -29,8 +29,8 @@ enum ToolsSection {
   /// 书籍信息
   bookInfo('bookInfo', '书籍信息', Icons.menu_book_rounded, ToolsSectionGroup.section),
 
-  /// 码字统计
-  stats('stats', '码字统计', Icons.insights_rounded, ToolsSectionGroup.section);
+  /// 字数统计
+  stats('stats', '字数统计', Icons.insights_rounded, ToolsSectionGroup.section);
 
   /// 区块唯一标识（用于持久化）
   final String id;
@@ -58,7 +58,7 @@ enum ToolsSection {
 /// 工具面板显示设置面板
 ///
 /// 作为工具面板标题栏"显示设置"按钮的下拉菜单内容，
-/// 用于配置功能区（随机取名、敏感词）与信息区块（书籍信息、码字统计）的
+/// 用于配置功能区（随机取名、敏感词）与信息区块（书籍信息、字数统计）的
 /// 显示开关与显示顺序。两个区域相互独立，可见项只能在各自区域内拖拽排序，
 /// 隐藏项排在可见项下方且不参与拖拽。
 /// [functionOrder]、[sectionOrder] 分别为两个区域当前可见项的 ID 顺序列表，
@@ -78,7 +78,7 @@ class ToolsDisplaySettings extends StatelessWidget {
 
   /// 是否展示功能区配置项
   ///
-  /// 码字统计面板不展示功能区，其显示设置中也不提供功能区的配置
+  /// 字数统计面板不展示功能区，其显示设置中也不提供功能区的配置
   final bool showFunctionGroup;
 
   /// 菜单内容固定宽度

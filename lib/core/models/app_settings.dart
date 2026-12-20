@@ -441,20 +441,20 @@ class AppSettings {
   /// 白板标题文字颜色（暗色主题，null 表示跟随主题）
   final String? whiteboardHeadingFontColorDark;
 
-  // ================= 码字统计设置 =================
+  // ================= 字数统计设置 =================
 
-  /// 码字统计是否包含粘贴字数
+  /// 字数统计是否包含粘贴字数
   ///
   /// 关闭时统计与码字速度均排除粘贴产生的字数
   final bool statsIncludePasteWords;
 
-  /// 码字统计是否包含设定字数
+  /// 字数统计是否包含设定字数
   ///
   /// 开启时设定项的编辑字数计入统计，设定编辑也参与码字时长计时；
   /// 关闭时两者均不计入
   final bool statsIncludeSettingWords;
 
-  /// 码字统计是否按章节记录今日字数
+  /// 字数统计是否按章节记录今日字数
   ///
   /// 开启后只保留当天各章节的字数，跨天自动清空，不累计历史
   final bool statsChapterWordCountEnabled;
@@ -635,10 +635,10 @@ class AppSettings {
     this.whiteboardHeadingFontSize = 20.0, // 白板标题字号（单位：像素）
     this.whiteboardHeadingFontColorLight, // 白板标题文字颜色（亮色主题）
     this.whiteboardHeadingFontColorDark, // 白板标题文字颜色（暗色主题）
-    // 码字统计设置
-    this.statsIncludePasteWords = false, // 码字统计是否包含粘贴字数
-    this.statsIncludeSettingWords = false, // 码字统计是否包含设定字数
-    this.statsChapterWordCountEnabled = false, // 码字统计是否按章节记录今日字数
+    // 字数统计设置
+    this.statsIncludePasteWords = false, // 字数统计是否包含粘贴字数
+    this.statsIncludeSettingWords = false, // 字数统计是否包含设定字数
+    this.statsChapterWordCountEnabled = false, // 字数统计是否按章节记录今日字数
     this.statsIdleThresholdSeconds = 15, // 空闲判定阈值（单位：秒）
     this.statsDailyWordGoal = 0, // 每日码字目标（0 表示不设目标）
   });
@@ -1015,7 +1015,7 @@ class AppSettings {
           whiteboardJson['headingFontColorDark'] as String? ??
           defaults.whiteboardHeadingFontColorDark,
 
-      // 码字统计设置（编辑器）
+      // 字数统计设置（编辑器）
       statsIncludePasteWords:
           writingStatsJson['includePasteWords'] as bool? ??
           defaults.statsIncludePasteWords,
@@ -1225,7 +1225,7 @@ class AppSettings {
               .map((rule) => rule.toJson())
               .toList(growable: false),
         },
-        // 码字统计设置
+        // 字数统计设置
         'writingStats': {
           'includePasteWords': statsIncludePasteWords,
           'includeSettingWords': statsIncludeSettingWords,
@@ -1377,7 +1377,7 @@ class AppSettings {
     double? whiteboardHeadingFontSize,
     Object? whiteboardHeadingFontColorLight = _unset,
     Object? whiteboardHeadingFontColorDark = _unset,
-    // 码字统计设置
+    // 字数统计设置
     bool? statsIncludePasteWords,
     bool? statsIncludeSettingWords,
     bool? statsChapterWordCountEnabled,
@@ -1620,7 +1620,7 @@ class AppSettings {
           identical(whiteboardHeadingFontColorDark, _unset)
           ? this.whiteboardHeadingFontColorDark
           : whiteboardHeadingFontColorDark as String?,
-      // 码字统计设置
+      // 字数统计设置
       statsIncludePasteWords:
           statsIncludePasteWords ?? this.statsIncludePasteWords,
       statsIncludeSettingWords:
@@ -1804,7 +1804,7 @@ class AppSettings {
             whiteboardHeadingFontColorDark &&
         other.uiFontColorLight == uiFontColorLight &&
         other.uiFontColorDark == uiFontColorDark &&
-        // 码字统计设置
+        // 字数统计设置
         other.statsIncludePasteWords == statsIncludePasteWords &&
         other.statsIncludeSettingWords == statsIncludeSettingWords &&
         other.statsChapterWordCountEnabled == statsChapterWordCountEnabled &&
@@ -1964,7 +1964,7 @@ class AppSettings {
         whiteboardHeadingFontColorLight,
         whiteboardHeadingFontColorDark,
       ),
-      // 码字统计设置
+      // 字数统计设置
       Object.hash(
         statsIncludePasteWords,
         statsIncludeSettingWords,

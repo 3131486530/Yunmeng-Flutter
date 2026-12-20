@@ -18,7 +18,7 @@ import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
 /// 工具面板
 ///
 /// 右侧边栏的工具面板，上方为功能区（随机取名、敏感词），下方为按配置顺序
-/// 展示的可见区块（书籍信息、码字统计）。两个区域的显示开关与区域内顺序由标题栏的
+/// 展示的可见区块（书籍信息、字数统计）。两个区域的显示开关与区域内顺序由标题栏的
 /// "显示设置"配置，配置状态由父级 [RightSidebar] 持有并通过参数传入。
 class ToolsPanel extends ConsumerStatefulWidget {
   /// 功能区可见项的显示顺序列表（元素为 [ToolsSection] 的 id）
@@ -29,7 +29,7 @@ class ToolsPanel extends ConsumerStatefulWidget {
 
   /// 是否展示顶部功能区
   ///
-  /// 移动端码字统计面板复用本面板的区块内容，但只展示信息区块、不展示功能区
+  /// 移动端字数统计面板复用本面板的区块内容，但只展示信息区块、不展示功能区
   final bool showFunctionSection;
 
   const ToolsPanel({
@@ -60,7 +60,7 @@ class _ToolsPanelState extends ConsumerState<ToolsPanel> {
           children: [
             // 功能区（全部工具都关闭显示时不渲染）
             if (_showFunctions) _buildFunctionSection(context),
-            // 按配置顺序渲染可见区块（书籍信息/码字统计）
+            // 按配置顺序渲染可见区块（书籍信息/字数统计）
             ..._buildSectionWidgets(),
           ],
         ),
@@ -285,7 +285,7 @@ class _ToolsPanelState extends ConsumerState<ToolsPanel> {
 
   /// 打开写作统计分区
   ///
-  /// 侧栏切换到统计类型后仅展示码字统计区块，与移动端工具卡行为一致。
+  /// 侧栏切换到统计类型后仅展示字数统计区块，与移动端工具卡行为一致。
   void _openWritingStats() {
     ref.read(workspaceStateProvider).instance.openRightSidebar(RightSidebarType.stats);
   }

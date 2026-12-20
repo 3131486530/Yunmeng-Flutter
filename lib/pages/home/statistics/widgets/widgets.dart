@@ -1,4 +1,4 @@
-/// 码字统计页面组件导出
+/// 字数统计页面组件导出
 library;
 
 export 'book_rank_card.dart';

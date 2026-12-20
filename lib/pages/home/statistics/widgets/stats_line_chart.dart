@@ -226,6 +226,7 @@ class _StatsLineChartState extends State<StatsLineChart> {
                     fontSize: 10,
                   ),
               gridColor: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.4),
+              surfaceColor: Theme.of(context).colorScheme.surface,
               hoveredIndex: _hoveredIndex,
               referenceValue: widget.referenceValue,
               referenceLabel: widget.referenceLabel,
@@ -271,11 +272,11 @@ class _ChartTooltipContent extends StatelessWidget {
     final tooltipTheme = theme.tooltipTheme;
     final decoration = tooltipTheme.decoration ??
         BoxDecoration(
-          color: const Color(0xFFF9F9F9),
+          color: theme.colorScheme.surfaceContainerHighest,
           borderRadius: BorderRadius.circular(4),
           boxShadow: [
             BoxShadow(
-              color: const Color(0xFF3C3C3C).withValues(alpha: 0.2),
+              color: theme.colorScheme.shadow.withValues(alpha: 0.2),
               spreadRadius: 1,
               blurRadius: 2,
               offset: const Offset(1, 1),
@@ -332,6 +333,7 @@ class _LineChartPainter extends CustomPainter {
   final String Function(int value) valueFormatter;
   final TextStyle labelStyle;
   final Color gridColor;
+  final Color surfaceColor;
   final int hoveredIndex;
   final int? referenceValue;
   final String? referenceLabel;
@@ -342,6 +344,7 @@ class _LineChartPainter extends CustomPainter {
     required this.valueFormatter,
     required this.labelStyle,
     required this.gridColor,
+    required this.surfaceColor,
     required this.hoveredIndex,
     this.referenceValue,
     this.referenceLabel,
@@ -583,7 +586,7 @@ class _LineChartPainter extends CustomPainter {
 
     // 绘制悬停点高亮（外圈 + 白色内圈）
     canvas.drawCircle(hoverPoint, 5, Paint()..color = lineColor);
-    canvas.drawCircle(hoverPoint, 3, Paint()..color = Colors.white);
+    canvas.drawCircle(hoverPoint, 3, Paint()..color = surfaceColor);
   }
 
   /// 计算 Y 轴友好的最大值，使 4 等分后为整数
@@ -621,6 +624,7 @@ class _LineChartPainter extends CustomPainter {
         oldDelegate.lineColor != lineColor ||
         oldDelegate.labelStyle != labelStyle ||
         oldDelegate.gridColor != gridColor ||
+        oldDelegate.surfaceColor != surfaceColor ||
         oldDelegate.hoveredIndex != hoveredIndex ||
         oldDelegate.referenceValue != referenceValue ||
         oldDelegate.referenceLabel != referenceLabel;

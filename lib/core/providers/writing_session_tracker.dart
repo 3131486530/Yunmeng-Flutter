@@ -5,7 +5,7 @@ import 'package:yunmeng/core/services/writing_stats_service.dart';
 
 /// 码字会话追踪器
 ///
-/// 追踪当前工作台会话的码字统计数据，供工具面板实时展示，
+/// 追踪当前工作台会话的字数统计数据，供工具面板实时展示，
 /// 并通过防抖机制将增量持久化到 [WritingStatsService]。
 ///
 /// 内部维护两套字数：
@@ -20,7 +20,7 @@ class WritingSessionTracker extends ChangeNotifier {
 
   /// 当前存活的追踪器集合
   ///
-  /// 重置码字统计数据时，工作台的追踪器在内存中仍持有今日字数与待写盘增量，
+  /// 重置字数统计数据时，工作台的追踪器在内存中仍持有今日字数与待写盘增量，
   /// 仅清空数据库会出现"重置后侧边栏仍显示旧数值、且随后被重新写回"的问题，
   /// 因此通过该集合统一把存活实例的今日/会话数据归零。
   static final Set<WritingSessionTracker> _liveTrackers = <WritingSessionTracker>{};
@@ -107,7 +107,7 @@ class WritingSessionTracker extends ChangeNotifier {
   /// 是否已释放
   bool _isDisposed = false;
 
-  /// 是否已将设定编辑计入码字统计
+  /// 是否已将设定编辑计入字数统计
   ///
   /// 开启时设定项的编辑字数计入统计，设定编辑也刷新活动时间参与码字时长计时；
   /// 关闭时两者均不计入
@@ -323,7 +323,7 @@ class WritingSessionTracker extends ChangeNotifier {
     WritingStatsService.instance
         .recordWordsAdded(_bookUuid, totalDelta, typedDelta)
         .then((_) => onFlushed?.call())
-        .catchError((e) => debugPrint('写入码字统计失败: $e'));
+        .catchError((e) => debugPrint('写入字数统计失败: $e'));
   }
 
   /// 将累积的码字时长写入统计数据库

@@ -1695,27 +1695,27 @@ class SettingsService {
     return updateSettings(newSettings);
   }
 
-  // ================= 码字统计设置相关 =================
+  // ================= 字数统计设置相关 =================
 
-  /// 码字统计是否包含粘贴字数
+  /// 字数统计是否包含粘贴字数
   bool get statsIncludePasteWords => _settings.statsIncludePasteWords;
 
-  /// 更新码字统计是否包含粘贴字数
+  /// 更新字数统计是否包含粘贴字数
   Future<bool> updateStatsIncludePasteWords(bool value) async {
     final newSettings = _settings.copyWith(statsIncludePasteWords: value);
     return updateSettings(newSettings);
   }
 
-  /// 码字统计是否包含设定字数
+  /// 字数统计是否包含设定字数
   bool get statsIncludeSettingWords => _settings.statsIncludeSettingWords;
 
-  /// 更新码字统计是否包含设定字数
+  /// 更新字数统计是否包含设定字数
   Future<bool> updateStatsIncludeSettingWords(bool value) async {
     final newSettings = _settings.copyWith(statsIncludeSettingWords: value);
     return updateSettings(newSettings);
   }
 
-  /// 码字统计是否按章节记录今日字数
+  /// 字数统计是否按章节记录今日字数
   bool get statsChapterWordCountEnabled =>
       _settings.statsChapterWordCountEnabled;
 

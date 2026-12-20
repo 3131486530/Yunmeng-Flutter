@@ -26,14 +26,14 @@ class MiscCacheData {
   /// - 'nameGen'：随机取名
   /// - 'sensitiveWord'：敏感词检测
   /// 隐藏某工具即从列表移除，显示则加入；调整顺序即重排列表。
-  /// 该区域与书籍信息、码字统计区域相互独立，顺序互不影响
+  /// 该区域与书籍信息、字数统计区域相互独立，顺序互不影响
   final List<String> toolsFunctionOrder;
 
   /// 工具面板区块显示顺序
   ///
   /// 列表按显示顺序存储"可见"的区块 ID（仅包含开启显示的区块）：
   /// - 'bookInfo'：书籍信息
-  /// - 'stats'：码字统计
+  /// - 'stats'：字数统计
   /// 隐藏某区块即从列表移除，显示则加入；调整顺序即重排列表
   final List<String> toolsSectionOrder;
 

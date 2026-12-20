@@ -67,7 +67,7 @@ List<Widget> _buildHomePages() {
     // 注册书架 Provider，管理书籍列表
     const BookshelfPage(),
 
-    // Index 1: 码字统计（Provider 已在 app 级别注册，便于书架页面更新时自动刷新）
+    // Index 1: 字数统计（Provider 已在 app 级别注册，便于书架页面更新时自动刷新）
     const StatsPage(),
 
     // Index 2: 回收站（数据由 Riverpod 提供，无需页面级 Provider 注册）

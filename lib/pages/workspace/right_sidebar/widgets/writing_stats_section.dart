@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/providers/writing_session_tracker.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 
-/// 码字统计区块
+/// 字数统计区块
 ///
 /// 展示今日码字、本次码字、码字速度与时长等会话统计数据。
 /// [showTitle] 为 false 时隐藏内置标题，仅保留统计卡片
@@ -10,7 +10,7 @@ class WritingStatsSection extends StatelessWidget {
   /// 会话统计追踪器，为空时展示占位提示
   final WritingSessionTracker? tracker;
 
-  /// 是否展示内置的"码字统计"标题
+  /// 是否展示内置的"字数统计"标题
   final bool showTitle;
 
   const WritingStatsSection({
@@ -35,7 +35,7 @@ class WritingStatsSection extends StatelessWidget {
               Icon(Icons.insights_rounded, size: 16, color: colorScheme.primary),
               const SizedBox(width: 6),
               Text(
-                '码字统计',
+                '字数统计',
                 style: context.bodySmall?.copyWith(fontWeight: FontWeight.w600, color: colorScheme.onSurfaceVariant),
               ),
             ],

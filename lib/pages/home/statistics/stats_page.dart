@@ -11,7 +11,7 @@ import 'package:yunmeng/shared/widgets/widgets.dart';
 import 'stats_range_providers.dart';
 import 'widgets/widgets.dart';
 
-/// 码字统计页面
+/// 字数统计页面
 ///
 /// 展示今日概览、码字日历、字数趋势、速度与时长、作品字数排行与分布。
 /// 顶部提供书籍筛选（全部或指定书籍），所有区块联动该筛选。
@@ -77,7 +77,7 @@ class _StatsPageState extends ConsumerState<StatsPage>
     }
   }
 
-  /// 仅在码字统计页为当前选中页时刷新，避免其它页面切换引发无谓查询
+  /// 仅在字数统计页为当前选中页时刷新，避免其它页面切换引发无谓查询
   void _refreshIfActive() {
     if (!mounted) return;
     if (ref.read(homeStateProvider).selectedIndex !=
@@ -101,7 +101,7 @@ class _StatsPageState extends ConsumerState<StatsPage>
   @override
   Widget build(BuildContext context) {
     // 首页以页面栈保留各页状态，切回本页不会重新触发 initState，
-    // 因此监听导航索引变化，切到码字统计时主动拉取一次最新数据
+    // 因此监听导航索引变化，切到字数统计时主动拉取一次最新数据
     ref.listen(
       homeStateProvider.select((state) => state.selectedIndex),
       (previous, next) {
@@ -192,7 +192,7 @@ class _StatsPageState extends ConsumerState<StatsPage>
                   ref.read(homeStateProvider.notifier).backToRootPage(),
             ),
             const SizedBox(width: 4),
-            Text('码字统计', style: context.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
+            Text('字数统计', style: context.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
             const Spacer(),
             _buildStatsSettingsButton(
               context,
@@ -222,7 +222,7 @@ class _StatsPageState extends ConsumerState<StatsPage>
 
         // 今日概览：四指标 + 今日/本周/本月/今年 切换
         TodayOverviewCard(
-          title: '今日概览',
+          title: _overviewTitle(stats),
           metrics: _buildOverviewMetrics(stats, overviewStats),
           rangeLabels: _overviewLabels,
           rangeIndex: _overviewIndex,
@@ -279,6 +279,20 @@ class _StatsPageState extends ConsumerState<StatsPage>
     );
   }
 
+  /// 概览卡片标题：非「今日」区间用区间名；选「今日」但选中日期不是今天时
+  /// 按实际选中日期命名，避免标题与数据口径不一致。
+  String _overviewTitle(WritingStatsState stats) {
+    if (_overviewIndex != 0) {
+      return '${_overviewLabels[_overviewIndex]}概览';
+    }
+    final DateTime now = DateTime.now();
+    final DateTime selected = stats.selectedDate;
+    final bool isToday = selected.year == now.year &&
+        selected.month == now.month &&
+        selected.day == now.day;
+    return isToday ? '今日概览' : '${selected.month}月${selected.day}日概览';
+  }
+
   /// 今日概览的四个指标
   ///
   /// 选「今日」时直接用控制器已加载的当日记录；选其它区间时累加区间内每日记录，
@@ -319,7 +333,7 @@ class _StatsPageState extends ConsumerState<StatsPage>
     return '${(typedWords * 3600 / durationSeconds).round()} 字/时';
   }
 
-  /// 构建码字统计设置入口
+  /// 构建字数统计设置入口
   ///
   /// 点击打开设置弹窗，集中管理粘贴字数、设定字数与空闲判定时间。
   /// [iconSize] 控制图标大小，[offset] 用于微调图标的视觉位置

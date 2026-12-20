@@ -14,7 +14,7 @@ enum ChartRangeMode {
   last30Days,
 }
 
-/// 码字统计状态快照
+/// 字数统计状态快照
 ///
 /// 不可变值对象：每次变更整体替换实例，由 Riverpod 通过 == 判断是否需要
 /// 重建监听组件，避免可变字段 + 自我赋值导致界面不刷新。
@@ -280,13 +280,13 @@ class WritingStatsState {
       );
 }
 
-/// 码字统计状态容器
+/// 字数统计状态容器
 final writingStatsProvider =
     NotifierProvider<WritingStatsController, WritingStatsState>(
   WritingStatsController.new,
 );
 
-/// 码字统计状态管理
+/// 字数统计状态管理
 ///
 /// 管理统计页面的筛选条件与加载的数据：
 /// - 书籍筛选（全部或指定书籍）
@@ -402,7 +402,7 @@ class WritingStatsController extends Notifier<WritingStatsState> {
 
   /// 设置是否包含设定字数
   ///
-  /// 开启后设定项的编辑字数计入码字统计，设定编辑也参与码字时长计时；
+  /// 开启后设定项的编辑字数计入字数统计，设定编辑也参与码字时长计时；
   /// 关闭后两者均不计入
   void setIncludeSettingWords(bool include) {
     if (state.includeSettingWords == include) return;
@@ -462,7 +462,7 @@ class WritingStatsController extends Notifier<WritingStatsState> {
       ]);
     } catch (error) {
       // 统计查询失败不应打断页面：记录后保留上一轮数据，由 finally 复位加载态
-      debugPrint('加载码字统计失败: $error');
+      debugPrint('加载字数统计失败: $error');
     } finally {
       // 任一子查询抛错也必须复位：否则刷新按钮会永久停在禁用+转圈状态，
       // 后续切回本页、下拉刷新、点刷新都再也触发不了加载。

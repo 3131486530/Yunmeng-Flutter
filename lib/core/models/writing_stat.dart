@@ -1,9 +1,9 @@
 import 'package:yunmeng/core/utils/safe_time.dart';
 
 
-/// 码字统计模型
+/// 字数统计模型
 ///
-/// 记录每本书每天的码字统计数据，包括净增字数与码字时长。
+/// 记录每本书每天的字数统计数据，包括净增字数与码字时长。
 /// 统计页面按 (bookUuid, date) 进行聚合查询，"全部书籍"由服务层汇总得出。
 class WritingStatModel {
   /// 主键：0 表示新记录，由数据库自增分配
