@@ -138,6 +138,13 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
 
   /// 全文搜索是否正在进行
   bool _isGlobalSearching = false;
+
+  /// 搜索结果修订号：命中列表与搜索状态变化的计数
+  ///
+  /// 命中列表原地 clear/addAll，且列表包装对象只创建一次、引用恒定，
+  /// 切片订阅无法靠引用比较感知结果变化；需要跟随搜索结果的订阅方
+  /// 把该值纳入切片，即可只在结果或搜索状态变化时重建
+  int searchStamp = 0;
   // 全文搜索代际号：连续输入会并发触发多次搜索，
   // 旧搜索完成较晚时会把新结果覆盖成过期内容，这里用代际号丢弃过期结果
   int _globalSearchGeneration = 0;
@@ -215,6 +222,15 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
   bool get globalSearchIncludeOutlines => _globalSearchIncludeOutlines;
   List<GlobalSearchResult> get globalSearchResults => _globalSearchResultsView;
   bool get isGlobalSearching => _isGlobalSearching;
+
+  /// 通知搜索结果已变化（命中列表或搜索状态更新后派发）
+  ///
+  /// 与 notifyDataChanged 区分：搜索结果不属于书籍数据，
+  /// 不能让数据修订号跟着变化，否则每批命中到达都会重建目录与设定列表
+  void notifySearchChanged() {
+    searchStamp++;
+    notifyChanged();
+  }
 
   /// 查找替换栏显示时，编辑器需要预留的顶边距高度
   double get findReplaceBarPadding {
@@ -930,7 +946,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       // 关键词被清空时同步作废在途搜索，避免旧结果回灌到空列表上
       _globalSearchGeneration++;
       _globalSearchResults.clear();
-      notifyChanged();
+      notifySearchChanged();
       return;
     }
     await _performGlobalSearch();
@@ -943,7 +959,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       await _performGlobalSearch();
     } else {
       // 无关键词时仅切换搜索范围，直接通知 UI 刷新复选框状态
-      notifyChanged();
+      notifySearchChanged();
     }
   }
 
@@ -963,13 +979,13 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       _globalSearchGeneration++;
       _globalSearchResults.clear();
       _isGlobalSearching = false;
-      notifyChanged();
+      notifySearchChanged();
       return;
     }
 
     final int generation = ++_globalSearchGeneration;
     _isGlobalSearching = true;
-    notifyChanged();
+    notifySearchChanged();
 
     final results = <GlobalSearchResult>[];
     // 已处理文件计数：按批把中间结果推给界面，避免长书搜索长时间无反馈
@@ -984,8 +1000,8 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
         ..addAll(results);
       _isGlobalSearching = !finished;
       // 搜索结果分批到达属于搜索面板自身状态，不改变目录与设定数据，
-      // 用界面通知即可，避免长书搜索时反复重建跟随数据修订号的组件
-      notifyChanged();
+      // 递增搜索修订号后派发界面通知，只推动搜索面板重建
+      notifySearchChanged();
       return true;
     }
 

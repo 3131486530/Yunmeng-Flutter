@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/providers/workspace_provider.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 import 'package:yunmeng/core/utils/search_query_parser.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/shared/widgets/qw_tooltip.dart';
@@ -56,6 +57,8 @@ class _SearchPanelState extends ConsumerState<SearchPanel> {
 
   /// 处理搜索输入变化
   void _onSearchChanged(String value) {
+    // 清空按钮的显隐跟输入内容同步，不依赖搜索结果通知触发重建
+    if (mounted) setState(() {});
     _debounceTimer?.cancel();
     _debounceTimer = Timer(const Duration(milliseconds: 300), () {
       if (mounted) {
@@ -67,6 +70,7 @@ class _SearchPanelState extends ConsumerState<SearchPanel> {
   /// 清空搜索内容
   void _clearSearch() {
     _searchController.clear();
+    if (mounted) setState(() {});
     _searchFocusNode.unfocus();
     ref.read(workspaceStateProvider).instance.updateGlobalSearchQuery('');
   }
@@ -95,7 +99,17 @@ class _SearchPanelState extends ConsumerState<SearchPanel> {
   /// 构建搜索输入区域
   Widget _buildSearchInput(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final provider = ref.watch(workspaceStateProvider).instance;
+    // 输入区只展示搜索范围与结果统计，收窄到这三项即可：
+    // 命中列表原地更新、列表对象引用恒定，结果变化靠 searchStamp 感知，
+    // 不再监听整个工作区，避免编辑器输入等无关通知逐字重建输入区
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.globalSearchIncludeOutlines ?? false,
+        workspace?.isGlobalSearching ?? false,
+        workspace?.searchStamp ?? 0,
+      ),
+    );
+    final provider = ref.read(workspaceStateProvider).instance;
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -271,7 +285,16 @@ class _SearchPanelState extends ConsumerState<SearchPanel> {
 
   /// 构建搜索结果区域
   Widget _buildSearchResults(BuildContext context) {
-    final provider = ref.watch(workspaceStateProvider).instance;
+    // 结果区随查询关键词、搜索状态与命中列表变化重建；
+    // 命中列表原地 clear/addAll 无法用引用比较，改用 searchStamp 计数
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.globalSearchQuery ?? '',
+        workspace?.isGlobalSearching ?? false,
+        workspace?.searchStamp ?? 0,
+      ),
+    );
+    final provider = ref.read(workspaceStateProvider).instance;
 
     // 尚未产生任何命中时才独占展示加载态；
     // 已经分批拿到结果时继续展示列表，仅在列表尾部提示仍在搜索，
