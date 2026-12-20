@@ -30,8 +30,10 @@ class WritingStatsState {
     this.chapterWordCountEnabled = false,
     this.idleThresholdSeconds = 30,
     this.dailyWordGoal = 0,
+    this.heatmapYear = 0,
     DailyStat? rawSelectedDateStat,
     List<DailyStat> rawCalendarStats = const <DailyStat>[],
+    List<DailyStat> rawHeatmapStats = const <DailyStat>[],
     List<DailyStat> rawChartStats = const <DailyStat>[],
     List<DailyStat> rawPrevChartStats = const <DailyStat>[],
     OverviewStats? rawOverviewStats,
@@ -39,6 +41,7 @@ class WritingStatsState {
     this.isLoading = false,
   })  : rawSelectedDateStat = rawSelectedDateStat ?? _emptyDailyStat,
         rawCalendarStats = rawCalendarStats,
+        rawHeatmapStats = rawHeatmapStats,
         rawChartStats = rawChartStats,
         rawPrevChartStats = rawPrevChartStats,
         rawOverviewStats = rawOverviewStats ?? OverviewStats.empty();
@@ -83,6 +86,9 @@ class WritingStatsState {
   /// 是否已设定每日码字目标
   bool get hasDailyWordGoal => dailyWordGoal > 0;
 
+  /// 热力图展示的年份（默认当前年，仅允许翻阅到当前年为止）
+  final int heatmapYear;
+
   // ================= 加载的数据（原始） =================
 
   /// 选中日期的统计数据（原始，含粘贴字数）
@@ -90,6 +96,9 @@ class WritingStatsState {
 
   /// 日历月份的每日统计（原始）
   final List<DailyStat> rawCalendarStats;
+
+  /// 热力图整年每日统计（原始，已按天补齐空记录）
+  final List<DailyStat> rawHeatmapStats;
 
   /// 图表数据（原始，字数与时长共用同一份数据）
   final List<DailyStat> rawChartStats;
@@ -114,6 +123,10 @@ class WritingStatsState {
   /// 日历月份的每日统计（根据 [includePasteWords] 决定是否包含粘贴字数）
   List<DailyStat> get calendarStats =>
       rawCalendarStats.map(_filterStat).toList();
+
+  /// 热力图整年每日统计（根据 [includePasteWords] 决定是否包含粘贴字数）
+  List<DailyStat> get heatmapStats =>
+      rawHeatmapStats.map(_filterStat).toList();
 
   /// 字数图表数据（根据 [includePasteWords] 决定是否包含粘贴字数）
   List<DailyStat> get wordCountChartStats =>
@@ -191,8 +204,10 @@ class WritingStatsState {
     bool? chapterWordCountEnabled,
     int? idleThresholdSeconds,
     int? dailyWordGoal,
+    int? heatmapYear,
     DailyStat? rawSelectedDateStat,
     List<DailyStat>? rawCalendarStats,
+    List<DailyStat>? rawHeatmapStats,
     List<DailyStat>? rawChartStats,
     List<DailyStat>? rawPrevChartStats,
     OverviewStats? rawOverviewStats,
@@ -211,8 +226,10 @@ class WritingStatsState {
       idleThresholdSeconds:
           idleThresholdSeconds ?? this.idleThresholdSeconds,
       dailyWordGoal: dailyWordGoal ?? this.dailyWordGoal,
+      heatmapYear: heatmapYear ?? this.heatmapYear,
       rawSelectedDateStat: rawSelectedDateStat ?? this.rawSelectedDateStat,
       rawCalendarStats: rawCalendarStats ?? this.rawCalendarStats,
+      rawHeatmapStats: rawHeatmapStats ?? this.rawHeatmapStats,
       rawChartStats: rawChartStats ?? this.rawChartStats,
       rawPrevChartStats: rawPrevChartStats ?? this.rawPrevChartStats,
       rawOverviewStats: rawOverviewStats ?? this.rawOverviewStats,
@@ -234,8 +251,10 @@ class WritingStatsState {
           other.chapterWordCountEnabled == chapterWordCountEnabled &&
           other.idleThresholdSeconds == idleThresholdSeconds &&
           other.dailyWordGoal == dailyWordGoal &&
+          other.heatmapYear == heatmapYear &&
           other.rawSelectedDateStat == rawSelectedDateStat &&
           listEquals(other.rawCalendarStats, rawCalendarStats) &&
+          listEquals(other.rawHeatmapStats, rawHeatmapStats) &&
           listEquals(other.rawChartStats, rawChartStats) &&
           listEquals(other.rawPrevChartStats, rawPrevChartStats) &&
           other.rawOverviewStats == rawOverviewStats &&
@@ -253,8 +272,10 @@ class WritingStatsState {
         chapterWordCountEnabled,
         idleThresholdSeconds,
         dailyWordGoal,
+        heatmapYear,
         rawSelectedDateStat,
         Object.hashAll(rawCalendarStats),
+        Object.hashAll(rawHeatmapStats),
         Object.hashAll(rawChartStats),
         Object.hashAll(rawPrevChartStats),
         rawOverviewStats,
@@ -292,6 +313,7 @@ class WritingStatsController extends Notifier<WritingStatsState> {
       chapterWordCountEnabled: settings.statsChapterWordCountEnabled,
       idleThresholdSeconds: settings.statsIdleThresholdSeconds,
       dailyWordGoal: settings.statsDailyWordGoal,
+      heatmapYear: today.year,
     );
   }
 
@@ -308,8 +330,19 @@ class WritingStatsController extends Notifier<WritingStatsState> {
   Future<void> setSelectedDate(DateTime date) async {
     final normalized = _normalizeDate(date);
     if (state.selectedDate == normalized) return;
-    state = state.copyWith(selectedDate: normalized);
-    await _loadSelectedDateStat();
+    // 从热力图点选跨月日期时，日历需要跟着翻到该月，
+    // 否则"选中日期"与日历展示月份脱节，用户还得手动翻月核对
+    final bool monthChanged = state.calendarMonth.year != normalized.year ||
+        state.calendarMonth.month != normalized.month;
+    state = state.copyWith(
+      selectedDate: normalized,
+      calendarMonth:
+          monthChanged ? DateTime(normalized.year, normalized.month) : null,
+    );
+    await Future.wait([
+      _loadSelectedDateStat(),
+      if (monthChanged) _loadCalendarStats(),
+    ]);
   }
 
   /// 回到今天：选中日期与日历月份同时复位
@@ -336,13 +369,54 @@ class WritingStatsController extends Notifier<WritingStatsState> {
 
   /// 切换日历月份（-1 上月，1 下月）
   Future<void> changeCalendarMonth(int delta) async {
-    state = state.copyWith(
-      calendarMonth: DateTime(
-        state.calendarMonth.year,
-        state.calendarMonth.month + delta,
-      ),
+    final DateTime nextMonth = DateTime(
+      state.calendarMonth.year,
+      state.calendarMonth.month + delta,
     );
+    // 日历跨年翻动时热力图同步年份：两张图指向不同年份会让人无法对照
+    final bool yearChanged = nextMonth.year != state.heatmapYear;
+    state = state.copyWith(
+      calendarMonth: nextMonth,
+      heatmapYear: yearChanged ? nextMonth.year : null,
+    );
+    await Future.wait([
+      _loadCalendarStats(),
+      if (yearChanged && nextMonth.year <= DateTime.now().year)
+        _loadHeatmapStats(),
+    ]);
+  }
+
+  /// 跳到指定月份（点击热力图月份标签时调用）
+  ///
+  /// 目标月份可能在未来（今年尚未到来的月份），此时日历无数据可展示，
+  /// 直接忽略，避免日历翻到一片空白的月份。
+  Future<void> setCalendarMonth(DateTime month) async {
+    final DateTime target = DateTime(month.year, month.month);
+    final DateTime today = _normalizeDate(DateTime.now());
+    if (target.isAfter(DateTime(today.year, today.month))) return;
+    if (state.calendarMonth == target) return;
+    state = state.copyWith(calendarMonth: target);
     await _loadCalendarStats();
+  }
+
+  /// 切换热力图年份（-1 上一年，1 下一年）
+  ///
+  /// 不允许翻到未来年份：未来没有码字记录，翻过去只会得到整片空白。
+  Future<void> changeHeatmapYear(int delta) async {
+    final int nextYear = state.heatmapYear + delta;
+    final int currentYear = DateTime.now().year;
+    if (nextYear > currentYear || nextYear < 2000) return;
+    if (nextYear == state.heatmapYear) return;
+    state = state.copyWith(heatmapYear: nextYear);
+    await _loadHeatmapStats();
+  }
+
+  /// 热力图回到今年
+  Future<void> backToThisYear() async {
+    final int currentYear = DateTime.now().year;
+    if (state.heatmapYear == currentYear) return;
+    state = state.copyWith(heatmapYear: currentYear);
+    await _loadHeatmapStats();
   }
 
   /// 设置图表区间模式
@@ -414,6 +488,7 @@ class WritingStatsController extends Notifier<WritingStatsState> {
       await Future.wait([
         _loadSelectedDateStat(),
         _loadCalendarStats(),
+        _loadHeatmapStats(),
         _loadChartStats(),
         _loadOverview(),
         _loadConsecutiveDays(),
@@ -445,6 +520,20 @@ class WritingStatsController extends Notifier<WritingStatsState> {
       state.calendarMonth.month,
     );
     state = state.copyWith(rawCalendarStats: stats);
+  }
+
+  /// 加载热力图整年每日统计
+  ///
+  /// 一次取满整年（365/366 条），服务层会按天补齐空记录，
+  /// 热力图可直接按下标取格子，无需再做日期对齐。
+  Future<void> _loadHeatmapStats() async {
+    final int year = state.heatmapYear;
+    final stats = await WritingStatsService.instance.getDailyStatsForRange(
+      state.selectedBookUuid,
+      DateTime(year, 1, 1),
+      DateTime(year, 12, 31),
+    );
+    state = state.copyWith(rawHeatmapStats: stats);
   }
 
   /// 加载图表数据（本周 / 本月 / 近 30 天）及用于环比的上一周期数据
