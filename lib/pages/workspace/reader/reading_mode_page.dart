@@ -78,6 +78,7 @@ Future<void> showReadingMode(
   Listenable? contentRevision,
   String Function()? localizeBookTitle,
   bool Function()? isTranslating,
+  String Function()? translateStatus,
   bool restoreProgress = false,
 }) {
   if (chapters.isEmpty) return Future<void>.value();
@@ -92,6 +93,7 @@ Future<void> showReadingMode(
         contentRevision: contentRevision,
         localizeBookTitle: localizeBookTitle,
         isTranslating: isTranslating,
+        translateStatus: translateStatus,
         restoreProgress: restoreProgress,
       ),
     ),
@@ -118,6 +120,7 @@ class ReadingModePage extends ConsumerStatefulWidget {
     this.contentRevision,
     this.localizeBookTitle,
     this.isTranslating,
+    this.translateStatus,
     this.restoreProgress = false,
   });
 
@@ -137,6 +140,13 @@ class ReadingModePage extends ConsumerStatefulWidget {
   /// 挂一个小提示，读者知道日文不是翻不出来了，只是还没轮到，不会反复退出重进。
   /// 必须可重复调用且无副作用。
   final bool Function()? isTranslating;
+
+  /// 顶栏翻译状态的一句话说明，可空
+  ///
+  /// 只挂一个「翻译中」，读者分不出还要等几秒还是几分钟；翻译侧能报出待译段数、
+  /// 额度的下一批等待与剩余额度，交给它组织成一句话。同样必须可重复调用且
+  /// 无副作用：阅读页每秒问一次，用于更新等待秒数
+  final String Function()? translateStatus;
 
   /// 章节列表
   final List<ReaderChapter> chapters;
@@ -239,6 +249,15 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// 上一次重建时后台是否还在翻译，用来在译文排空后收起顶栏提示
   bool _lastTranslating = false;
 
+  /// 顶栏翻译状态文案（待译段数、额度等待、剩余额度）
+  ///
+  /// 翻译进展本身有 revision 通知，但「还要等几秒」只是随时间流逝变化，
+  /// 没有通知可听，所以这段文案由定时器按秒刷新
+  String _translateStatusText = '翻译中';
+
+  /// 翻译状态文案的刷新定时器
+  Timer? _translateStatusTimer;
+
   int _pageIndex = 0;
 
   /// 阅读位置持久化实例（仅在开启续读时读写）
@@ -336,6 +355,14 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     _tts.loadPreferences().then((_) {
       if (mounted) setState(() {});
     });
+    // 额度等待与剩余额度只随时间变化、不发通知，按秒读一次才报得出剩余秒数；
+    // 没在翻译时回调里直接返回，不做任何计算
+    if (widget.translateStatus != null) {
+      _translateStatusTimer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => _refreshTranslateStatus(),
+      );
+    }
     // 续读：按上次位置切章，分页完成后由 [_ensurePaginated] 落到对应页
     if (widget.restoreProgress) _loadSavedPosition();
     _loadChapter(_chapterIndex);
@@ -396,6 +423,8 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     widget.contentRevision?.removeListener(_onContentRevision);
     _contentRevisionTimer?.cancel();
     _contentRevisionTimer = null;
+    _translateStatusTimer?.cancel();
+    _translateStatusTimer = null;
     _outlineKeywordSubscription?.close();
     _outlineKeywordSubscription = null;
     _customHighlightSubscription?.close();
@@ -415,6 +444,20 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     _tts.stop();
     if (!mounted) return;
     setState(() => _ttsPlaying = false);
+  }
+
+  /// 刷新顶栏的翻译状态文案
+  ///
+  /// 只在后台确实还有译文排队时才问翻译侧：队列空的时候顶栏本来就收起，
+  /// 再算一遍没有意义
+  void _refreshTranslateStatus() {
+    if (!mounted || !_translating) return;
+    final String? raw = widget.translateStatus?.call();
+    final String next = raw == null || raw.trim().isEmpty ? '翻译中' : raw.trim();
+    if (next == _translateStatusText) return;
+    setState(() {
+      _translateStatusText = next;
+    });
   }
 
   /// 章名：优先取动态译文，没有译文才用构造时传入的标题
@@ -1835,13 +1878,19 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                                   color: color.withValues(alpha: 0.45),
                                 ),
                                 const SizedBox(width: 3),
-                                Text(
-                                  '翻译中',
-                                  style: TextStyle(
-                                    fontFamily:
-                                        SettingsService.instance.fontFamily,
-                                    fontSize: 11,
-                                    color: color.withValues(alpha: 0.45),
+                                // 状态文案会带待译段数与等待秒数，章名很长时
+                                // 必须能截断，否则整行溢出
+                                Flexible(
+                                  child: Text(
+                                    _translateStatusText,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily:
+                                          SettingsService.instance.fontFamily,
+                                      fontSize: 11,
+                                      color: color.withValues(alpha: 0.45),
+                                    ),
                                   ),
                                 ),
                               ],

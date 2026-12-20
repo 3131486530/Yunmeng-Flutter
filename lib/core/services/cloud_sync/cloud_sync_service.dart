@@ -1011,6 +1011,134 @@ class CloudSyncService with WidgetsBindingObserver {
     _notify();
   }
 
+  /// 只重试上次报告里点名的失败文件
+  ///
+  /// 失败明细里的一条通常只是单个章节没传上去。跑一整轮完整同步把元数据合并、
+  /// 回收站清理都再来一遍，既慢又再花一遍请求额度；这里只重新比对并传输点名的
+  /// 键，成功即从上次报告里勾掉，仍失败的留在明细里由下一轮完整同步刷新原因
+  Future<CloudSyncResult> retryKeys(Iterable<String> keys) {
+    final engine = _engine;
+    if (engine == null) {
+      return Future.value(const CloudSyncResult.failure('请先连接云服务'));
+    }
+    final targets = <String>[for (final key in keys) if (key.isNotEmpty) key];
+    if (targets.isEmpty) {
+      return Future.value(const CloudSyncResult.failure('没有需要重试的文件'));
+    }
+    if (_runningSync != null) {
+      return Future.value(const CloudSyncResult.failure('正在同步中，请稍后再试'));
+    }
+    // 冷却期内的重试必定再被拒，还会把冷却阶梯推高
+    final cooldown = _scheduler.cooldownRemaining;
+    if (cooldown != null) {
+      return Future.value(
+        CloudSyncResult.failure(
+          '云端限流中，请在 ${_describeCooldown(cooldown)} 后重试',
+          rateLimited: true,
+        ),
+      );
+    }
+
+    // 与完整同步共用 _runningSync：重试期间定时同步与手动同步都会复用这一轮，
+    // 不会两路并发抢同一份请求配额
+    _isSyncing = true;
+    _notify();
+    final future = _executeRetry(engine: engine, keys: targets);
+    _runningSync = future;
+    return future.whenComplete(() {
+      _runningSync = null;
+      _isSyncing = false;
+      _notify();
+      _scheduleFollowUpSync();
+    });
+  }
+
+  /// 执行一次只针对点名文件的重试
+  ///
+  /// 报告不回写历史：重试不是一次完整同步，失败明细与待办数量的变化只影响
+  /// 「上次同步」那一份，历史仍保留当时真实的结论
+  Future<CloudSyncResult> _executeRetry({
+    required SyncEngine engine,
+    required List<String> keys,
+  }) async {
+    // 是否改动了本地数据：下载成功后书架要重新加载
+    var dataChanged = false;
+
+    _setBusy(true);
+    try {
+      final summary = await engine.retryKeys(keys);
+      final failed = summary.failedCount;
+      final rateLimited = summary.outcomes.any(
+        (outcome) => !outcome.success && outcome.rateLimited,
+      );
+      dataChanged = summary.outcomes.any(
+        (outcome) => outcome.success && outcome.action == SyncAction.download,
+      );
+
+      // 有文件仍失败时本地就还有内容等着推上去；全部成功则红点该熄
+      _setHasUnsyncedChanges(failed > 0);
+      _setSyncFailed(failed > 0);
+
+      // 重试成功的键与「比对后已无需传输」的键都要从明细里去掉：
+      // 留着前一种会让用户以为重试没生效，留着后一种则是一个永远点不出动作的按钮
+      final resolved = <String>[
+        for (final outcome in summary.outcomes)
+          if (outcome.success) outcome.key,
+        if (failed == 0)
+          for (final key in keys)
+            if (!summary.outcomes.any((outcome) => outcome.key == key)) key,
+      ];
+      if (resolved.isNotEmpty) {
+        await _dismissResolvedKeys(resolved);
+      }
+
+      if (summary.outcomes.isEmpty) {
+        _scheduler.recordSuccess();
+        return const CloudSyncResult.success('该文件当前无需传输，已从明细中移除');
+      }
+
+      if (rateLimited) {
+        // 与完整同步一致地记冷却，避免点着重试继续撞限流
+        _scheduler.recordThrottled();
+      } else if (failed == 0) {
+        _scheduler.recordSuccess();
+      }
+      final message = failed == 0
+          ? '已重试 ${summary.outcomes.length} 个文件，全部成功'
+          : '已重试 ${summary.outcomes.length} 个文件，$failed 个仍然失败';
+      return failed == 0
+          ? CloudSyncResult.success(message)
+          : CloudSyncResult.failure(message, rateLimited: rateLimited);
+    } catch (e) {
+      final message = '重试失败：${describeRemoteError(e)}';
+      _setHasUnsyncedChanges(true);
+      _setSyncFailed(true);
+      return CloudSyncResult.failure(message);
+    } finally {
+      _syncProgress = null;
+      if (dataChanged) _syncRevision++;
+      _setBusy(false);
+    }
+  }
+
+  /// 把重试成功或无需再传的键从上次报告的明细里去掉
+  ///
+  /// 只动明细与计数，[SyncReport.success] 保持原值：那次同步确实没跑完整；
+  /// 待办全部清空后由 [_clearSyncFailedIfNoPendingWork] 解除失败标记
+  Future<void> _dismissResolvedKeys(Iterable<String> keys) async {
+    final before = _config.lastSyncReport;
+    if (before == null) return;
+
+    final remaining = before
+        .withoutFailures(keys)
+        .withoutIntegrityIssues(keys);
+    // 没命中时各消减方法原样返回，据此跳过无意义的写盘
+    if (identical(remaining, before)) return;
+
+    await _persistSyncReport(remaining);
+    _clearSyncFailedIfNoPendingWork(remaining);
+  }
+
   /// 记录本次同步的结果报告
   ///
   /// 报告与配置一起落盘，写盘失败只影响界面上能看到的明细，

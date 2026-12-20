@@ -386,7 +386,35 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
       contentRevision: kakuyomuTranslationRevision,
       // 顶栏据此显示「翻译中」：日文不是翻不出来，只是还没轮到
       isTranslating: () => TranslationService.instance.pendingCount > 0,
+      // 光写「翻译中」看不出要等几秒还是几分钟，把队列与额度摆出来
+      translateStatus: _readerTranslateStatus,
     );
+  }
+
+  /// 阅读页顶栏的翻译状态：待译段数、下一批的额度等待与剩余额度
+  ///
+  /// 翻译额度按时间窗口计，队列又可能积压几十段；读者需要判断的是「现在该不该
+  /// 先读原文」，只有把还有多少段、下一批要等多久、这轮额度剩几次摆出来才答得上
+  String _readerTranslateStatus() {
+    final TranslationService service = TranslationService.instance;
+    final int pending = service.pendingCount;
+    if (pending <= 0) return '翻译中';
+
+    final List<String> parts = <String>['待译 $pending 段'];
+    if (!service.enabled) {
+      // 关闭状态下队列不会真的推进，说清楚比让读者一直等更好
+      parts.add('翻译已关闭');
+      return parts.join(' · ');
+    }
+    if (!service.available) {
+      parts.add('未填访问串');
+      return parts.join(' · ');
+    }
+    final int wait = service.quotaWaitSeconds;
+    parts.add(wait > 0 ? '$wait 秒后可发' : '可立即发送');
+    final int left = service.quotaLimit - service.quotaUsed;
+    parts.add('额度剩 ${left > 0 ? left : 0}/${service.quotaLimit}');
+    return parts.join(' · ');
   }
 
   /// 正文逐段翻译

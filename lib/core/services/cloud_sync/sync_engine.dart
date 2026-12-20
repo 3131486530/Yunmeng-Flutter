@@ -216,6 +216,54 @@ class SyncEngine {
     }
   }
 
+  /// 只重试指定文件键的正文同步
+  ///
+  /// 同步报告的失败明细需要「重试这个文件」的入口。若这里复走完整 [sync]，
+  /// 元数据合并、回收站清理、远端伴生文件删除都会重做一遍：用户只想补传一个
+  /// 失败的章节，却要付一整轮同步的请求量，在按请求数限流的平台上很容易刚补完
+  /// 又被限流。这里只重新比对一次，然后只处理点名的键，其余文件保持原样，
+  /// 删除类决策一律不做。
+  ///
+  /// 点名但比对后已无需传输的键（两端已一致、或本地已删除）不会出现在结果里，
+  /// 由上层当作「不必再重试」处理
+  Future<SyncSummary> retryKeys(Iterable<String> keys) async {
+    final wanted = <String>{for (final key in keys) if (key.isNotEmpty) key};
+    if (wanted.isEmpty) return SyncSummary(outcomes: const <SyncOutcome>[]);
+
+    // 重新索引与列举远端只为一件事：拿到这些键当下的真实差异，
+    // 失败时留下的旧结论不能直接拿来重传
+    final index = await _buildIndex();
+    final remoteFiles = await _storage.listFilesRecursive();
+    final plan = _planFrom(index, remoteFiles);
+    // 重试只补内容，不替用户做删除决策：本地误删造成的远端删除仍交给完整
+    // 同步的风险预检去确认
+    final items = <SyncPlanItem>[
+      for (final item in plan.items)
+        if (wanted.contains(item.key) && item.action != SyncAction.deleteRemote)
+          item,
+    ];
+    if (items.isEmpty) return SyncSummary(outcomes: const <SyncOutcome>[]);
+
+    final outcomes = await _runWithLimit(
+      <Future<SyncOutcome> Function()>[
+        for (final item in items) () => _runItem(item, index),
+      ],
+      _maxConcurrency,
+      // 重试的是用户点名的少量文件，中途被限流也要把这一批跑完：
+      // 停下只会让用户点了重试却看不到结果，再点一次又撞同一道限流
+      () => false,
+    );
+    // 上传成功同样要补写基线，否则下次同步会把同一份内容当成两端各自新增
+    final missingKeys = await _applyUploadBaselines(SyncPlan(items), outcomes);
+    await _stateStore.save();
+
+    return SyncSummary(
+      outcomes: outcomes,
+      integrityIssueCount: missingKeys.length,
+      integrityMissingKeys: missingKeys,
+    );
+  }
+
   // ================= 内部实现 =================
 
   /// 清理已删除词典的远端文件

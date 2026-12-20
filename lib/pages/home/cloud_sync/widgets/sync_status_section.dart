@@ -5,6 +5,7 @@ import 'package:yunmeng/core/providers/riverpod/bookshelf_controller.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/cloud_sync_controller.dart';
 import 'package:yunmeng/core/router/router.dart';
+import 'package:yunmeng/core/services/cloud_sync/cloud_sync_result.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_models.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_traffic_counter.dart';
 import 'package:yunmeng/pages/home/settings/setting_widgets.dart';
@@ -200,6 +201,7 @@ class _SyncStatusSectionState extends ConsumerState<SyncStatusSection> {
               onConflictHandled: (conflict) => _handleConflict(context, conflict),
               onEntriesDismissed: (failureKeys, integrityKeys, abortedKeys) =>
                   _dismissEntries(context, failureKeys, integrityKeys, abortedKeys),
+              onRetryRequested: _retryFiles,
             ),
     );
   }
@@ -670,6 +672,14 @@ class _SyncStatusSectionState extends ConsumerState<SyncStatusSection> {
     return ref
         .read(cloudSyncProvider.notifier)
         .markConflictCopiesHandled([conflict.copyPath]);
+  }
+
+  /// 重试明细里点名的失败文件
+  ///
+  /// 只补传这几个文件，不走一整轮同步：明细里通常就一两个章节，
+  /// 重跑整轮既慢又再花一遍请求额度。弹窗自己会按结果减去已成功的条目
+  Future<CloudSyncResult> _retryFiles(List<String> keys) {
+    return ref.read(cloudSyncProvider.notifier).retryFiles(keys);
   }
 
   /// 标记同步明细已处理

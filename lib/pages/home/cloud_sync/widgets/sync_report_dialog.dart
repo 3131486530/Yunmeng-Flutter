@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/router/router.dart';
+import 'package:yunmeng/core/services/cloud_sync/cloud_sync_result.dart';
 import 'package:yunmeng/core/services/cloud_sync/sync_models.dart';
+import 'package:yunmeng/shared/widgets/qw_snackbar.dart';
 import 'sync_conflict_dialog.dart';
 
 /// 明细处理回调：分别交出失败明细、未确认文件与限流待办的键
@@ -12,6 +14,14 @@ typedef SyncReportEntriesDismissed = Future<void> Function(
   List<String> abortedKeys,
 );
 
+/// 明细重试回调：交出要重试的文件键，返回本次重试的结果
+///
+/// 只重试点名的文件，不再跑一整轮同步：明细里通常就一两个章节没传上去，
+/// 为一两个文件付一整轮的请求量在按请求数限流的平台上很容易再撞限流
+typedef SyncReportRetryRequested = Future<CloudSyncResult> Function(
+  List<String> keys,
+);
+
 /// 展示上次同步的结果明细
 ///
 /// 报告本身已随配置落盘，因此这里既能展示刚结束的一次同步，
@@ -20,11 +30,13 @@ typedef SyncReportEntriesDismissed = Future<void> Function(
 /// [onConflictHandled] 冲突副本被替换掉之后的回调
 /// [onEntriesDismissed] 失败明细、未确认文件或限流待办被标记已处理后的回调，
 /// 三个列表分别对应失败条目、未能在云端确认的文件键与因限流没轮到的文件键
+/// [onRetryRequested] 重试明细里某个文件的回调，不传则明细只读
 Future<void> showSyncReportDialog(
   BuildContext context,
   SyncReport report, {
   Future<void> Function(SyncConflictCopy conflict)? onConflictHandled,
   SyncReportEntriesDismissed? onEntriesDismissed,
+  SyncReportRetryRequested? onRetryRequested,
   String title = '上次同步结果',
 }) {
   return showDialog<void>(
@@ -33,6 +45,7 @@ Future<void> showSyncReportDialog(
       report: report,
       onConflictHandled: onConflictHandled,
       onEntriesDismissed: onEntriesDismissed,
+      onRetryRequested: onRetryRequested,
       title: title,
     ),
   );
@@ -55,11 +68,18 @@ class SyncReportDialog extends StatefulWidget {
   /// 明细被标记为已处理之后的回调
   final SyncReportEntriesDismissed? onEntriesDismissed;
 
+  /// 重试明细里某个文件的回调
+  ///
+  /// 只有「上次同步」那一份会传：历史报告是既成结论，
+  /// 从一份旧记录里发起重试会改动当下的同步状态
+  final SyncReportRetryRequested? onRetryRequested;
+
   const SyncReportDialog({
     super.key,
     required this.report,
     this.onConflictHandled,
     this.onEntriesDismissed,
+    this.onRetryRequested,
     this.title = '上次同步结果',
   });
 
@@ -79,6 +99,12 @@ class _SyncReportDialogState extends State<SyncReportDialog> {
   /// 用于在明细全部清空后说明「不是没问题，是都处理过了」，
   /// 否则一屏只剩结论会让人以为明细丢了
   int _dismissedCount = 0;
+
+  /// 正在重试的文件键
+  ///
+  /// 重试要联网传文件，几秒钟没有反馈用户会连点，这里把按下的那一条
+  /// 换成转圈，其它条目保持可点
+  final Set<String> _retryingKeys = <String>{};
 
   @override
   Widget build(BuildContext context) {
@@ -234,6 +260,12 @@ class _SyncReportDialogState extends State<SyncReportDialog> {
                     theme,
                     key,
                     _readOnly ? null : () => _dismissIntegrity(key),
+                    // 上传后云端查不到的文件重传一次就能补上，
+                    // 比让用户自己去云端核对更省事
+                    onRetry: _readOnly || widget.onRetryRequested == null
+                        ? null
+                        : () => _retryFiles(<String>[key]),
+                    retrying: _retryingKeys.contains(key),
                   ),
                 _buildOverflowNote(
                   theme,
@@ -375,7 +407,17 @@ class _SyncReportDialogState extends State<SyncReportDialog> {
             ),
           ),
           if (!_readOnly)
-            _buildDismissButton(() => _dismissFailure(failure)),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (widget.onRetryRequested != null)
+                  _buildRetryButton(
+                    () => _retryFiles(<String>[failure.key]),
+                    busy: _retryingKeys.contains(failure.key),
+                  ),
+                _buildDismissButton(() => _dismissFailure(failure)),
+              ],
+            ),
         ],
       ),
     );
@@ -388,8 +430,10 @@ class _SyncReportDialogState extends State<SyncReportDialog> {
   Widget _buildKeyRow(
     ThemeData theme,
     String key,
-    VoidCallback? onDismiss,
-  ) {
+    VoidCallback? onDismiss, {
+    VoidCallback? onRetry,
+    bool retrying = false,
+  }) {
     return Row(
       children: [
         Expanded(
@@ -400,9 +444,28 @@ class _SyncReportDialogState extends State<SyncReportDialog> {
             style: theme.textTheme.bodySmall,
           ),
         ),
+        if (onRetry != null) _buildRetryButton(onRetry, busy: retrying),
         // 只读展示时只留键名，右侧不留一个点了没反应的勾
         if (onDismiss != null) _buildDismissButton(onDismiss),
       ],
+    );
+  }
+
+  /// 重试按钮：传文件比标记已处理耗时，按下后原地换成转圈
+  Widget _buildRetryButton(VoidCallback onPressed, {bool busy = false}) {
+    return IconButton(
+      onPressed: busy ? null : onPressed,
+      icon: busy
+          ? const SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.refresh, size: 18),
+      tooltip: busy ? '重试中' : '重试这个文件',
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
     );
   }
 
@@ -416,6 +479,38 @@ class _SyncReportDialogState extends State<SyncReportDialog> {
       padding: EdgeInsets.zero,
       constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
     );
+  }
+
+  /// 重试明细里的文件
+  ///
+  /// 重试成功的条目已由服务层从落盘报告里去掉，弹窗里这份快照也要跟着去掉，
+  /// 否则用户会以为点了没反应；仍失败时保留原条目，原因等下一轮同步刷新
+  Future<void> _retryFiles(List<String> keys) async {
+    final handler = widget.onRetryRequested;
+    if (handler == null || keys.isEmpty) return;
+    setState(() {
+      _retryingKeys.addAll(keys);
+    });
+    try {
+      final result = await handler(keys);
+      if (!mounted) return;
+      if (result.success) {
+        setState(() {
+          _report = _report
+              .withoutFailures(keys)
+              .withoutIntegrityIssues(keys);
+        });
+      }
+      SnackBarService.show(context, result.message);
+    } catch (e) {
+      debugPrint('重试同步文件失败: $e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _retryingKeys.removeAll(keys);
+        });
+      }
+    }
   }
 
   /// 冲突副本被替换掉之后同步刷新本弹窗

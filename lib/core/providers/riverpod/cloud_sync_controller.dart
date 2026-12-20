@@ -346,4 +346,11 @@ class CloudSyncController extends Notifier<CloudSyncState> {
         integrityKeys: integrityKeys,
         abortedKeys: abortedKeys,
       );
+
+  /// 只重试上次同步报告里点名的失败文件
+  ///
+  /// 明细里的一条往往只是单个章节没传上去，为此跑一整轮同步既慢又再耗一遍
+  /// 请求额度；重试成功的条目会由服务层从报告里勾掉
+  Future<CloudSyncResult> retryFiles(Iterable<String> keys) =>
+      _service.retryKeys(keys);
 }
