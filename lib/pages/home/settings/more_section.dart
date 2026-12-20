@@ -48,7 +48,7 @@ class MoreSection extends ConsumerWidget {
         ),
         // 当前版本与检查更新：更新分组撤除后收敛在这里，紧挨开源许可入口上方
         _buildVersionTile(updateState),
-        _buildCheckNowTile(context),
+        _buildCheckNowTile(context, updateState),
 
         // 开源许可：只承载协议说明与依赖清单，不再承担版本检查职责
         _buildEntry(
@@ -56,8 +56,6 @@ class MoreSection extends ConsumerWidget {
           ref,
           HomePageEnum.about,
           subtitle: '项目协议、直接依赖与完整第三方许可清单',
-          // 自动检查发现新版本时保留红点，提醒可以就地检查更新
-          showUpdateDot: updateState.hasUpdate,
         ),
       ],
     );
@@ -94,13 +92,24 @@ class MoreSection extends ConsumerWidget {
 
   /// 手动检查更新
   ///
-  /// 复用发布检查弹窗，与启动时的自动检查共用同一套升级逻辑
-  Widget _buildCheckNowTile(BuildContext context) {
+  /// 复用发布检查弹窗，与启动时的自动检查共用同一套升级逻辑。
+  /// 发现新版本的红点只落在这个入口上：这里是真正能执行更新的位置，
+  /// 挂到开源许可入口会让用户误以为许可页里有更新。
+  Widget _buildCheckNowTile(BuildContext context, UpdateState updateState) {
     return SettingTile(
       icon: Icons.system_update_alt_rounded,
       title: '检查更新',
       subtitle: '立即向发布源查询最新版本，发现新版本可直接在弹窗内下载安装',
-      trailing: const Icon(Icons.chevron_right, size: 20),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (updateState.hasUpdate) ...[
+            _buildUpdateDot(context),
+            const SizedBox(width: 10),
+          ],
+          const Icon(Icons.chevron_right, size: 20),
+        ],
+      ),
       onTap: () => UpdateDialog.show(
         context,
         currentVersion: AppInfoService.instance.version,

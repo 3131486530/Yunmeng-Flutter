@@ -246,7 +246,10 @@ jobs:
           FULL_VERSION="$(awk '/^version:/ {print $2; exit}' pubspec.yaml | tr -d '"')"
           APP_VERSION="${FULL_VERSION%%+*}"
           BASE_CODE="${FULL_VERSION##*+}"
-          CODE=$((BASE_CODE + GITHUB_RUN_NUMBER))
+          # versionCode 不能直接用「基数 + 运行号」：换仓库或运行号重置后，
+          # 算出来的值会比手机上已装的包更小，系统会以「已安装更高版本」为由拒绝覆盖安装。
+          # 乘 100000 把基数抬高一个数量级，再叠加运行号，保证跨仓库单调递增。
+          CODE=$((BASE_CODE * 100000 + GITHUB_RUN_NUMBER))
           echo "构建 ${APP_VERSION}+${CODE}"
 
           # gradlew 在 Windows 侧提交时可能丢执行位，先补上，避免预热与构建直接失败
