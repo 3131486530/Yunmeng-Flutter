@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/services/update_service.dart';
 import 'package:yunmeng/core/utils/android_native.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
-import 'package:yunmeng/core/utils/url_opener.dart';
 import 'package:yunmeng/shared/widgets/release_notes_view.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
 
@@ -134,7 +133,7 @@ class _UpdateDialogContentState extends State<_UpdateDialogContent> {
     if (widget.currentVersion.isEmpty || widget.currentVersion == '0.0.0') {
       setState(() {
         _stage = _UpdateStage.failed;
-        _errorMessage = '无法读取当前版本号，请前往发布页手动查看最新版本。';
+        _errorMessage = '无法读取当前版本号，请重启应用后再检查更新。';
       });
       return;
     }
@@ -378,11 +377,6 @@ class _UpdateDialogContentState extends State<_UpdateDialogContent> {
     return extensions.any(lowerName.endsWith);
   }
 
-  /// 在浏览器中打开版本发布页
-  Future<void> _openReleasePage() async {
-    await UrlOpener.open(_result?.releaseUrl ?? UpdateService.releasesPageUrl);
-  }
-
   // ================= 界面构建 =================
 
   @override
@@ -452,8 +446,6 @@ class _UpdateDialogContentState extends State<_UpdateDialogContent> {
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
-            TextButton(onPressed: _openReleasePage, child: const Text('前往发布页')),
-            const SizedBox(width: 8),
             FilledButton(onPressed: _check, child: const Text('重新检查')),
           ],
         ),
@@ -529,15 +521,15 @@ class _UpdateDialogContentState extends State<_UpdateDialogContent> {
           )
         else ...[
           Text(
-            '未找到适配当前平台的安装包，请前往发布页手动下载。',
+            '未找到适配当前平台的安装包，请稍后重新检查更新。',
             style: context.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant),
           ),
           const SizedBox(height: 14),
           Align(
             alignment: Alignment.centerRight,
             child: FilledButton(
-              onPressed: _openReleasePage,
-              child: const Text('前往发布页'),
+              onPressed: _check,
+              child: const Text('重新检查'),
             ),
           ),
         ],
@@ -693,8 +685,6 @@ class _UpdateDialogContentState extends State<_UpdateDialogContent> {
         Row(
           mainAxisAlignment: MainAxisAlignment.end,
           children: [
-            TextButton(onPressed: _openReleasePage, child: const Text('前往发布页')),
-            const SizedBox(width: 8),
             FilledButton(
               onPressed: retryDownload ? _download : _check,
               child: Text(retryDownload ? '继续下载' : '重试'),

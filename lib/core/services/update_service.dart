@@ -180,9 +180,6 @@ class UpdateService {
   ///
   /// 镜像与直连循环接力续传，正常弱网下几轮就能把包下完；
   /// 两条通道同时不可用时必须有个上限，否则会原地反复切换空转
-  // 循环切换上限：两条通道各 4 次，仍全部失败才把错误交给界面
-  static const int _maxChannelAttempts = 8;
-
   /// 检查更新可用作兜底的代理前缀
   ///
   /// 移动网络直连 api.github.com 偶发超时，代理可直接转发同一个 API 地址。
@@ -481,18 +478,21 @@ class UpdateService {
     final urls = _rankDownloadUrls(asset.downloadUrl);
     final dio = _downloadClientFor();
 
-    String? lastMessage;
     // 通道之间循环切换：加速镜像与 GitHub 直连按顺序轮流接力，
     // 每次切换都靠 Range 续传已下载的部分，一条卡住就换另一条接着下；
-    // 只有一条候选地址时没有可切换的通道，失败一次就交给上层报错；
-    // 多条通道时给总切换次数兜底，避免两条同时不可用时原地空转
-    final int maxAttempts = urls.length > 1 ? _maxChannelAttempts : 1;
-    var attempt = 0;
-    while (attempt < maxAttempts) {
+    // 不设切换次数上限，也不因「慢」就放弃：只要用户没取消就一直接力到下载完成；
+    // 两条通道都一点数据都下不到时只做短暂退避，等网络恢复后自动继续，不向界面报错
+    if (urls.isEmpty) {
+      throw const UpdateException('没有可用的下载地址，请稍后重新检查更新。');
+    }
+    var attempts = 0;
+    var idleStreak = 0;
+    var lastBytes = await _partBytes(partPath);
+    while (true) {
       _throwIfCancelled(cancelToken);
 
-      final String url = urls[attempt % urls.length];
-      attempt++;
+      final String url = urls[attempts % urls.length];
+      attempts++;
       onChannel?.call(channelLabel(url));
       try {
         await _downloadWithResume(
@@ -507,13 +507,46 @@ class UpdateService {
         return savePath;
       } on UpdateCancelledException {
         rethrow;
-      } on UpdateException catch (e) {
+      } on UpdateException catch (_) {
         // 换下一个通道续传，已下载的部分保留
-        lastMessage = e.message;
+        final bytes = await _partBytes(partPath);
+        if (bytes > lastBytes) {
+          // 这次虽然中断，但数据确实往前推了，马上换通道接着下
+          lastBytes = bytes;
+          idleStreak = 0;
+        } else {
+          idleStreak++;
+          // 完全空转时短暂退避，避免疯狂重连；退避期间依然可以取消
+          final int waitMs = idleStreak > urls.length * 2 ? 5000 : 400 * idleStreak;
+          await _sleepUnlessCancelled(cancelToken, Duration(milliseconds: waitMs));
+        }
       }
     }
+  }
 
-    throw UpdateException(lastMessage ?? '下载失败，请稍后重试');
+  /// 读取已下载分片的字节数，用于判断一次通道尝试有没有实际进展
+  static Future<int> _partBytes(String path) async {
+    try {
+      final file = File(path);
+      if (!await file.exists()) return 0;
+      return await file.length();
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// 退避等待期间仍然响应取消，避免空转时点取消没反应
+  static Future<void> _sleepUnlessCancelled(
+    UpdateCancelToken? cancelToken,
+    Duration duration,
+  ) async {
+    var remaining = duration.inMilliseconds;
+    while (remaining > 0) {
+      _throwIfCancelled(cancelToken);
+      final int step = remaining < 100 ? remaining : 100;
+      await Future<void>.delayed(Duration(milliseconds: step));
+      remaining -= step;
+    }
   }
 
   /// 断点续传下载单个地址
