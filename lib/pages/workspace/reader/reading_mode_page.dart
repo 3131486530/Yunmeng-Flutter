@@ -288,6 +288,16 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// 分页完成后待落位的段落序号（null 表示无需恢复）
   int? _restoreParagraph;
 
+  /// 进度跳转的目标章序号与章内比例（null 表示没有待跳转的进度）
+  ///
+  /// 目标章还没分页时拿不到真实页数，只能先记住章内比例，
+  /// 等 [_ensurePaginated] 分出页之后按段落换算出页码。
+  int? _restoreRatioChapter;
+  double? _restoreRatio;
+
+  /// 已读完的章节序号：读到本章最后一页即算读完，目录里据此区分读过与没读
+  final Set<int> _readChapters = <int>{};
+
   bool _loading = true;
 
   /// 当前章正文是否取失败：失败时正文区给可点重试的提示，
@@ -391,6 +401,8 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     }
     // 续读：按上次位置切章，分页完成后由 [_ensurePaginated] 落到对应页
     if (widget.restoreProgress) _loadSavedPosition();
+    // 已读章节与续读点无关，没开续读也要读出来给目录用
+    _loadReadChapters();
     _loadChapter(_chapterIndex);
   }
 
@@ -624,13 +636,17 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                                   ],
                                 ),
                         ),
-                        // 页码固定在页面右侧的底部不可见区域内，正文不越过该区域，页码不参与点击
+                        // 页码固定在页面右侧的底部不可见区域内，正文不越过该区域；
+                        // 点页码打开进度跳转面板，点击区只包住文字本身，
+                        // 不铺满整屏，否则会把左右三分之一的翻页手势一起吞掉
                         // 听书控制条占据同一块底部区域时页码改由控制条显示，避免被盖住
                         if (!_ttsBarVisible && !_loading)
                           Positioned(
                             bottom: _pageNumberBottomOffset,
                             right: _horizontalPadding,
-                            child: IgnorePointer(
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _openJumpSheet,
                               child: Text(
                                 _progressLabel,
                                 style: TextStyle(
@@ -695,9 +711,15 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   }
 
   /// 加载指定章节的正文
-  Future<void> _loadChapter(int index) async {
+  Future<void> _loadChapter(int index, {bool keepJumpTarget = false}) async {
     final int target = index.clamp(0, widget.chapters.length - 1);
     final bool chapterChanged = target != _chapterIndex;
+    // 除进度跳转外，任何换章都作废残留的跳转比例：
+    // 留着它会让下一次进入该章时莫名其妙停在中间某页
+    if (!keepJumpTarget) {
+      _restoreRatioChapter = null;
+      _restoreRatio = null;
+    }
     // 换章请求可能并发发生（目录跳转 + 听书自动续章 + 快速翻页）：
     // 读文件是异步的，后发起的请求可能先返回，先发起的请求随后落地就会
     // 把界面和朗读推进到用户已经离开的章节。这里用序号保证只有最新请求生效
@@ -1209,6 +1231,217 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     }
   }
 
+  /// 已读章节在本地偏好中的键：按书名区分，同一本书再打开仍能看出读过哪些章
+  String get _readChaptersKey => 'reading_mode_read_${widget.bookTitle}';
+
+  /// 读取已读章节记录
+  ///
+  /// 只影响目录里的标记，读不出来就当没读过，不影响阅读。
+  Future<void> _loadReadChapters() async {
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      _prefs = prefs;
+      final String? raw = prefs.getString(_readChaptersKey);
+      if (raw == null || raw.isEmpty) return;
+      final Set<int> loaded = <int>{};
+      for (final String part in raw.split(',')) {
+        final int? index = int.tryParse(part.trim());
+        if (index == null) continue;
+        // 章节数变少后旧记录会越界，越界的一律丢掉
+        if (index < 0 || index >= widget.chapters.length) continue;
+        loaded.add(index);
+      }
+      if (!mounted || loaded.isEmpty) return;
+      setState(() {
+        _readChapters
+          ..clear()
+          ..addAll(loaded);
+      });
+    } catch (_) {
+      // 读不出来就当没读过，不影响阅读
+    }
+  }
+
+  /// 读到本章最后一页时把本章记为已读
+  ///
+  /// 只认最后一页：中途离开的章仍算没读完，目录里不会误报已读。
+  void _markChapterReadIfFinished() {
+    if (!mounted) return;
+    if (_pages.isEmpty) return;
+    if (_pageIndex < _pages.length - 1) return;
+    final int chapter = _chapterIndex;
+    if (_readChapters.contains(chapter)) return;
+    setState(() => _readChapters.add(chapter));
+    _persistReadChapters();
+  }
+
+  /// 落盘已读章节（升序拼接，便于人工排查）
+  void _persistReadChapters() {
+    final List<int> sorted = _readChapters.toList()..sort();
+    final String value = sorted.join(',');
+    final SharedPreferences? prefs = _prefs;
+    if (prefs != null) {
+      prefs.setString(_readChaptersKey, value);
+      return;
+    }
+    // 偏好实例还没拿到时补一次异步写，别把这次已读丢掉
+    _writeReadChaptersLazily(value);
+  }
+
+  /// 偏好实例还没拿到时补写一次已读记录，异常一律吞掉
+  Future<void> _writeReadChaptersLazily(String value) async {
+    try {
+      final SharedPreferences loaded = await SharedPreferences.getInstance();
+      _prefs = loaded;
+      await loaded.setString(_readChaptersKey, value);
+    } catch (_) {
+      // 写不进去就当没记过，不影响阅读
+    }
+  }
+
+  /// 打开全书进度跳转面板
+  ///
+  /// 其他章节还没加载，拿不到真实总页数，滑块按「章等权 + 章内比例」估算位置；
+  /// 真正落到哪一段由分页流程按比例换算。
+  Future<void> _openJumpSheet() async {
+    final int chapterCount = math.max(1, widget.chapters.length);
+    final int pageCount = _pages.isEmpty ? 1 : _pages.length;
+    final Color background = ColorUtils.getEditorBackgroundColorForTheme(
+      context,
+    );
+    final Color color = ColorUtils.getFontColorForTheme(context);
+    final Color accent = Theme.of(context).colorScheme.primary;
+    final String fontFamily = SettingsService.instance.fontFamily;
+    // 当前位置折成全书的 0~1：每章等权，章内按当前页序比例
+    double value =
+        ((_chapterIndex + (_pageIndex + 1) / pageCount) / chapterCount).clamp(
+          0.0,
+          1.0,
+        );
+    _hideSelectionBar();
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: background,
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheetState) {
+            final int targetChapter = (value * chapterCount)
+                .floor()
+                .clamp(0, chapterCount - 1);
+            final double inChapter = (value * chapterCount - targetChapter)
+                .clamp(0.0, 1.0);
+            final int percent = (value * 100).round();
+            return SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          '跳转',
+                          style: TextStyle(
+                            fontFamily: fontFamily,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                            color: color,
+                          ),
+                        ),
+                        const Spacer(),
+                        Text(
+                          '第 ${targetChapter + 1}/$chapterCount 章 · $percent%',
+                          style: TextStyle(
+                            fontFamily: fontFamily,
+                            fontSize: 13,
+                            color: color.withValues(alpha: 0.7),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: value,
+                      // 刻度按章数放大但封顶：长篇给上万格会把滑块画成一整条刻度线
+                      divisions: math.min(400, chapterCount * 20),
+                      activeColor: accent,
+                      onChanged: (double next) =>
+                          setSheetState(() => value = next),
+                    ),
+                    Row(
+                      children: <Widget>[
+                        TextButton(
+                          onPressed: targetChapter <= 0
+                              ? null
+                              : () => setSheetState(
+                                  () => value = (targetChapter - 1) /
+                                      chapterCount,
+                                ),
+                          child: const Text('上一章'),
+                        ),
+                        TextButton(
+                          onPressed: targetChapter >= chapterCount - 1
+                              ? null
+                              : () => setSheetState(
+                                  () => value = (targetChapter + 1) /
+                                      chapterCount,
+                                ),
+                          child: const Text('下一章'),
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () => Navigator.of(sheetContext).pop(),
+                          child: const Text('取消'),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            Navigator.of(sheetContext).pop();
+                            _jumpToProgress(targetChapter, inChapter);
+                          },
+                          child: Text(
+                            '跳转',
+                            style: TextStyle(color: accent),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 跳到指定章节的指定比例位置
+  ///
+  /// 目标就是当前章时按已分好的页直接落页；换章则先记下比例，交给分页落位
+  /// 流程换算成页码，避免在没有分页数据时算出错误页。
+  Future<void> _jumpToProgress(int chapter, double inChapter) async {
+    if (chapter < 0 || chapter >= widget.chapters.length) return;
+    _pauseForManualTurn();
+    _hideSelectionBar();
+    final double ratio = inChapter.clamp(0.0, 1.0);
+    if (chapter == _chapterIndex) {
+      if (_pages.isEmpty) return;
+      final int target = ((_pages.length - 1) * ratio)
+          .round()
+          .clamp(0, _pages.length - 1);
+      if (target != _pageIndex) {
+        setState(() => _pageIndex = target);
+        if (_pageController.hasClients) _pageController.jumpToPage(target);
+        _savePosition();
+        _markChapterReadIfFinished();
+      }
+      return;
+    }
+    _restoreRatioChapter = chapter;
+    _restoreRatio = ratio;
+    await _loadChapter(chapter, keepJumpTarget: true);
+  }
+
   /// 页码与全书进度：本章页序 + 按章节等权估算的全书百分比
   ///
   /// 其他章节尚未加载，拿不到真实总页数；用「已读章节数 + 本章页内比例」
@@ -1318,6 +1551,21 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       _restoreParagraph = null;
     }
 
+    // 进度跳转落位：跳转时目标章还没分页，只记了章内比例，
+    // 分页完成后按段落数把比例换算成段落下标，再找回它所在的页
+    if (_restoreRatioChapter == _chapterIndex) {
+      final double? ratio = _restoreRatio;
+      _restoreRatioChapter = null;
+      _restoreRatio = null;
+      if (ratio != null && _paragraphs.isNotEmpty) {
+        final int paragraph = (ratio * (_paragraphs.length - 1))
+            .round()
+            .clamp(0, _paragraphs.length - 1);
+        final int ratioPage = _pageIndexForParagraphOrNearest(paragraph);
+        if (ratioPage >= 0) _pageIndex = ratioPage;
+      }
+    }
+
     // 听书切章、段落编辑保存后重排：把等待落位的段落所在页翻出来。
     // 段落可能因编辑被清空而查不到，这时退到序号最近的段落，避免停在旧页码上。
     final int? reveal = _pendingRevealParagraph;
@@ -1334,10 +1582,12 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       // 分页落位后补存一次位置：换章（目录跳转、听书续章、翻到章末）后页码常
       // 直接停在 0，PageView 的 onPageChanged 不会触发，续读点会留在上一章
       _savePosition();
-      if (!_pageController.hasClients) return;
-      if (_pageController.page?.round() != target) {
+      if (_pageController.hasClients &&
+          _pageController.page?.round() != target) {
         _pageController.jumpToPage(target);
       }
+      // 落位后已经在本章最后一页，说明这一章读完了，目录里记一下
+      _markChapterReadIfFinished();
     });
   }
 
@@ -1539,6 +1789,8 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
             if (!_ttsPlaying) _ttsCursor = _firstParagraphOfPage(index);
           });
           _savePosition();
+          // 翻到本章最后一页即视为读完，目录里给个已读标记
+          _markChapterReadIfFinished();
         },
         itemBuilder: (BuildContext context, int index) =>
             _buildPage(context, index),
@@ -1972,13 +2224,18 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                       tooltip: '下一段',
                     ),
                     const Spacer(),
-                    Text(
-                      '${_pageIndex + 1}/${_pages.isEmpty ? 1 : _pages.length}',
-                      style: TextStyle(
-                        fontFamily: SettingsService.instance.fontFamily,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        color: color.withValues(alpha: 0.6),
+                    // 听书时页码挪到控制条上，同样点一下可以按进度跳转
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _openJumpSheet,
+                      child: Text(
+                        '${_pageIndex + 1}/${_pages.isEmpty ? 1 : _pages.length}',
+                        style: TextStyle(
+                          fontFamily: SettingsService.instance.fontFamily,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          color: color.withValues(alpha: 0.6),
+                        ),
                       ),
                     ),
                     TextButton(
@@ -2227,15 +2484,29 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                   ),
                   child: Row(
                     children: <Widget>[
-                      Text(
-                        '目录 · 第 ${_chapterIndex + 1}/${widget.chapters.length} 章',
-                        style: TextStyle(
-                          fontFamily: SettingsService.instance.fontFamily,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600,
-                          color: color,
+                      Expanded(
+                        child: Text(
+                          '目录 · 第 ${_chapterIndex + 1}/${widget.chapters.length} 章',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontFamily: SettingsService.instance.fontFamily,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                            color: color,
+                          ),
                         ),
                       ),
+                      // 读到哪儿一眼可见：已读章数随阅读推进累加
+                      if (_readChapters.isNotEmpty)
+                        Text(
+                          '已读 ${_readChapters.length} 章',
+                          style: TextStyle(
+                            fontFamily: SettingsService.instance.fontFamily,
+                            fontSize: 13,
+                            color: color.withValues(alpha: 0.6),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -2246,6 +2517,7 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                     itemCount: widget.chapters.length,
                     itemBuilder: (BuildContext context, int index) {
                       final bool current = index == _chapterIndex;
+                      final bool read = _readChapters.contains(index);
                       // 用 InkWell + 自适应高度的文本替代 ListTile：
                       // 章节名过长时自动换行显示多行，高度随行数增长，不再被固定行高裁剪
                       return InkWell(
@@ -2270,8 +2542,11 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                               height: 1.4,
                               fontFamily: SettingsService.instance.fontFamily,
                               fontSize: 15.5,
+                              // 读过的章标题淡一档，不用读完记不住读到哪
                               color: current
                                   ? Theme.of(context).colorScheme.primary
+                                  : read
+                                  ? color.withValues(alpha: 0.55)
                                   : color,
                               fontWeight: current
                                   ? FontWeight.w600
