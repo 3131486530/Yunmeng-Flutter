@@ -725,7 +725,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       _selectCurrentMatch();
     }
 
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 替换所有匹配项
@@ -756,7 +756,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
 
     // 重新搜索
     _performFind();
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 仅重建匹配列表，不重置 _currentMatchIndex
@@ -983,7 +983,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
         ..clear()
         ..addAll(results);
       _isGlobalSearching = !finished;
-      notifyChanged();
+      notifyDataChanged();
       return true;
     }
 
@@ -1773,7 +1773,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     if (pending == null) return;
     if (_locateSearchMatchInTab(pending.result, pending.line)) {
       _pendingSearchLocates.remove(tabId);
-      notifyChanged();
+      notifyDataChanged();
     }
   }
 
@@ -1884,7 +1884,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       _currentTabIndex = _openedTabs.length - 1;
     }
 
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 打开备份预览标签页
@@ -1912,7 +1912,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     if (existingIndex != -1) {
       _currentTabIndex = existingIndex;
       refreshFindIfVisible(resetIndex: true);
-      notifyChanged();
+      notifyDataChanged();
       return;
     }
 
@@ -1939,7 +1939,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     _openedTabs.add(tab);
     _currentTabIndex = _openedTabs.length - 1;
     refreshFindIfVisible(resetIndex: true);
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 章节槽位当前标签（含章节历史备份预览）
@@ -2026,7 +2026,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       _openedTabs[oldIndex] = newTab;
       _currentTabIndex = oldIndex;
       refreshFindIfVisible(resetIndex: true);
-      notifyChanged();
+      notifyDataChanged();
       return;
     }
 
@@ -2035,7 +2035,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       _openedTabs.add(newTab);
       _currentTabIndex = _openedTabs.length - 1;
     }
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 关闭标签页前把未保存的修改落盘
@@ -2171,7 +2171,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     // 关闭标签页后，如果查找替换栏处于打开状态，在当前激活的标签页上刷新查找结果
     refreshFindIfVisible(resetIndex: true);
 
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 关闭标签页，关闭前把未保存的修改写回文件
@@ -2186,7 +2186,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     final saved = await _flushTabBeforeClosing(tab);
     // 保存失败时不关闭：标签关掉后控制器被释放，未落盘的内容就再也找不回来
     if (!saved) {
-      notifyChanged();
+      notifyDataChanged();
       return;
     }
     closeTab(tabId);
@@ -2302,7 +2302,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       // 如果查找替换栏处于打开状态，尝试刷新查找结果
       refreshFindIfVisible(resetIndex: true);
 
-      notifyChanged();
+      notifyDataChanged();
     }
   }
 
@@ -2311,7 +2311,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     final tab = _openedTabs.where((t) => t.id == tabId).firstOrNull;
     if (tab != null && tab.isPreview) {
       tab.isPreview = false;
-      notifyChanged();
+      notifyDataChanged();
     }
   }
 
@@ -2345,7 +2345,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     }
     _openedTabs.clear();
     _currentTabIndex = -1;
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 关闭其他标签页
@@ -2371,7 +2371,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     }
     _openedTabs.removeWhere((t) => t.id != tabId);
     _currentTabIndex = _openedTabs.isEmpty ? -1 : 0;
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 关闭已保存的标签页
@@ -2399,7 +2399,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     if (_currentTabIndex >= _openedTabs.length) {
       _currentTabIndex = _openedTabs.isEmpty ? -1 : _openedTabs.length - 1;
     }
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 关闭指定标签页右侧的所有标签页
@@ -2431,7 +2431,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     if (_currentTabIndex > index) {
       _currentTabIndex = index;
     }
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 检查是否有未保存的标签页
@@ -2451,7 +2451,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     // 保存状态相关 UI 走独立通知器（状态栏、同步图标、章节列表字数）
     tabSavedStateNotifier.value++;
     // 首次修改只发生一次，仍需整树通知以同步标签栏标题等依赖项
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 为指定标签页启动备份计时器
@@ -2681,7 +2681,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
 
       if (success) {
         _markTabSavedIfUnchanged(tab, content);
-        notifyChanged();
+        notifyDataChanged();
       }
 
       return success;
@@ -2719,7 +2719,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
         // 关键词、关联、备注与图片等伴生数据随设定文件一同落盘
         await outlineState.saveCompanionData();
         _markTabSavedIfUnchanged(tab, content);
-        notifyChanged();
+        notifyDataChanged();
       }
 
       return success;
@@ -2838,7 +2838,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
     }
 
     if (savedCount > 0) {
-      notifyChanged();
+      notifyDataChanged();
     }
 
     return savedCount;
@@ -2995,7 +2995,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
 
     // 标题被改名时标签栏、侧边栏的标题需要同步，这类变化频率极低，
     // 仍走整树通知以保证显示正确。
-    if (titleChanged) notifyChanged();
+    if (titleChanged) notifyDataChanged();
   }
 
   /// 立即执行自动保存（用于窗口关闭前、应用切到后台等可能被系统回收的场景）
@@ -3074,7 +3074,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       tab.updateWordCount();
       // 恢复后内容已变化，触发自动保存
       triggerAutoSave();
-      notifyChanged();
+      notifyDataChanged();
       return;
     }
 
@@ -3093,7 +3093,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
         tab.isModified = true;
         // 恢复后内容已变化，触发自动保存
         triggerAutoSave();
-        notifyChanged();
+        notifyDataChanged();
       }
     }
   }
@@ -3135,7 +3135,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
         _currentTabIndex = chapterIndex;
         refreshFindIfVisible(resetIndex: true);
       }
-      notifyChanged();
+      notifyDataChanged();
       return;
     }
 
@@ -3169,7 +3169,7 @@ mixin EditorMixin on WorkspaceStateBase, BookDataMixin {
       refreshFindIfVisible(resetIndex: true);
     }
 
-    notifyChanged();
+    notifyDataChanged();
   }
 
   // ================= 资源释放 =================

@@ -21,6 +21,7 @@ import '../widgets/contents_row_metrics.dart';
 import '../widgets/contents_sortable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 设定面板
 ///
@@ -237,7 +238,8 @@ class _SettingPanelState extends ConsumerState<SettingPanel>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final provider = ref.watch(workspaceStateProvider).workspace;
+    ref.watchWorkspaceSlice((workspace) => workspace?.currentBook?.uuid);
+    final provider = ref.read(workspaceStateProvider).workspace;
 
     // 检测书籍切换，重新加载展开状态
     final bookUuid = provider?.currentBook?.uuid;
@@ -353,7 +355,10 @@ class _SettingPanelState extends ConsumerState<SettingPanel>
 
   /// 构建设定列表主体
   Widget _buildSettingListBody(BuildContext context) {
-    final workspaceProvider = ref.watch(workspaceStateProvider);
+    ref.watchWorkspaceSlice(
+      (workspace) => (workspace?.dataStamp, workspace?.currentTab?.id),
+    );
+    final workspaceProvider = ref.read(workspaceStateProvider);
     final rows = buildContentsRows();
     if (rows.isEmpty) {
       return _buildEmptyState(context);
@@ -1758,7 +1763,8 @@ class _SettingPanelState extends ConsumerState<SettingPanel>
   Widget _buildBatchActionBar(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     // 只统计仍存在的设定项，避免同步或外部删除后计数虚高
-    final allItems = ref.watch(workspaceStateProvider).instance.settingItems;
+    ref.watchWorkspaceSlice((workspace) => workspace?.dataStamp);
+    final allItems = ref.read(workspaceStateProvider).instance.settingItems;
     final itemUuids = allItems.map((item) => item.uuid).toSet();
     final selectedCount = _selectedItemIds.where(itemUuids.contains).length;
     final hasSelection = selectedCount > 0;

@@ -14,6 +14,7 @@ import 'package:yunmeng/pages/workspace/widgets/quick_symbol_panel.dart';
 import 'package:yunmeng/shared/widgets/qw_snackbar.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 工具面板
 ///
@@ -92,7 +93,11 @@ class _ToolsPanelState extends ConsumerState<ToolsPanel> {
       case ToolsSection.bookInfo:
         return const BookInfoSection();
       case ToolsSection.stats:
-        return WritingStatsSection(tracker: ref.watch(workspaceStateProvider).instance.sessionTracker);
+        // 会话追踪器引用稳定，只需跟随它本身
+        ref.watchWorkspaceSlice((workspace) => workspace?.sessionTracker);
+        return WritingStatsSection(
+          tracker: ref.read(workspaceStateProvider).instance.sessionTracker,
+        );
       case ToolsSection.nameGen:
       case ToolsSection.sensitiveWord:
       case ToolsSection.graph:

@@ -558,7 +558,7 @@ mixin BookDataMixin on WorkspaceStateBase {
 
       // _loadChapters 只替换内部列表、不发出变更通知，而目录面板的标题来自
       // provider.chapters，必须在这里主动通知，否则重命名后目录里仍是旧标题
-      notifyChanged();
+      notifyDataChanged();
 
       // 章节改名已落盘，交由云同步服务安排一次同步
       _notifyBookshelfRefresh();
@@ -679,7 +679,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     // 通知刷新书架（更新最近编辑显示）
     _notifyBookshelfRefresh();
 
-    notifyChanged();
+    notifyDataChanged();
 
     return chapter;
   }
@@ -712,7 +712,7 @@ mixin BookDataMixin on WorkspaceStateBase {
         }
       }
       // 标签页标题同步后需再通知一次，让标签栏和目录一起重建
-      notifyChanged();
+      notifyDataChanged();
     }
     return success;
   }
@@ -779,7 +779,7 @@ mixin BookDataMixin on WorkspaceStateBase {
 
     if (!changed) return;
     await _loadChapters();
-    notifyChanged();
+    notifyDataChanged();
     _notifyBookshelfRefresh();
   }
 
@@ -894,7 +894,7 @@ mixin BookDataMixin on WorkspaceStateBase {
       isSetting: false,
     );
 
-    notifyChanged();
+    notifyDataChanged();
     // 同步书架最近编辑与字数显示
     _notifyBookshelfRefresh();
 
@@ -1035,7 +1035,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     }
 
     // 通知 UI 刷新并同步书架最近编辑/字数
-    notifyChanged();
+    notifyDataChanged();
     _notifyBookshelfRefresh();
 
     return chaptersToDelete.length;
@@ -1353,7 +1353,7 @@ mixin BookDataMixin on WorkspaceStateBase {
 
     // 重建全局 orderIndex 并刷新章节列表
     await _rebuildGlobalOrderIndex();
-    notifyChanged();
+    notifyDataChanged();
 
     // 章节移动已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -1453,7 +1453,7 @@ mixin BookDataMixin on WorkspaceStateBase {
 
     // 重建全局 orderIndex 并刷新章节列表
     await _rebuildGlobalOrderIndex();
-    notifyChanged();
+    notifyDataChanged();
 
     // 章节移动已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -1537,7 +1537,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     // 刷新分卷列表
     await _loadVolumes();
 
-    notifyChanged();
+    notifyDataChanged();
 
     // 新建分卷已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -1612,11 +1612,11 @@ mixin BookDataMixin on WorkspaceStateBase {
         item.title = original.title;
       }
       debugPrint('保存章节排序失败，已还原内存顺序: $error');
-      notifyChanged();
+      notifyDataChanged();
       rethrow;
     }
 
-    notifyChanged();
+    notifyDataChanged();
 
     // 章节排序已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -1676,7 +1676,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     _chapters = newAllChapters;
 
     // 立即通知 UI 更新，避免拖拽完成后因等待数据库写入而产生的闪烁
-    notifyChanged();
+    notifyDataChanged();
 
     try {
       // 批量写入数据库
@@ -1692,7 +1692,7 @@ mixin BookDataMixin on WorkspaceStateBase {
       }
       _chapters = previousChapters;
       debugPrint('保存章节全局序号失败，已还原内存顺序: $error');
-      notifyChanged();
+      notifyDataChanged();
       rethrow;
     }
   }
@@ -1730,7 +1730,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     _volumes = volumes;
 
     // 立即通知 UI 更新，避免等待数据库写入造成顺序生效延迟
-    notifyChanged();
+    notifyDataChanged();
 
     try {
       // 写入数据库，并重建章节的全局 orderIndex（分卷顺序变化会影响章节归组顺序）
@@ -1747,11 +1747,11 @@ mixin BookDataMixin on WorkspaceStateBase {
       }
       _volumes = previousVolumes;
       debugPrint('保存分卷排序失败，已还原内存顺序: $error');
-      notifyChanged();
+      notifyDataChanged();
       rethrow;
     }
 
-    notifyChanged();
+    notifyDataChanged();
 
     // 分卷排序已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -1769,7 +1769,7 @@ mixin BookDataMixin on WorkspaceStateBase {
       await DriftStore.instance.saveVolume(volume);
     });
 
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 重命名分卷
@@ -1913,7 +1913,7 @@ mixin BookDataMixin on WorkspaceStateBase {
       }
     }
 
-    notifyChanged();
+    notifyDataChanged();
 
     // 分卷改名已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -2065,7 +2065,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     }
 
     // 通知 UI 刷新并同步书架最近编辑/字数
-    notifyChanged();
+    notifyDataChanged();
     _notifyBookshelfRefresh();
     return true;
   }
@@ -2176,7 +2176,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     }
 
     await _loadSettingGroups();
-    notifyChanged();
+    notifyDataChanged();
 
     // 新建分组已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -2284,7 +2284,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     }
 
     await _loadSettingItems();
-    notifyChanged();
+    notifyDataChanged();
 
     // 新建设定项已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -2384,7 +2384,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     await _loadSettingGroups();
     await _loadSettingItems();
 
-    notifyChanged();
+    notifyDataChanged();
 
     // 分组改名已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -2515,7 +2515,7 @@ mixin BookDataMixin on WorkspaceStateBase {
       BackupService.instance.updateTabBackupInfo(tabId: itemUuid, chapterTitle: newTitle);
     }
 
-    notifyChanged();
+    notifyDataChanged();
 
     // 设定项改名已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -2637,7 +2637,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     }
 
     // 通知 UI 刷新并同步书架最近编辑/字数
-    notifyChanged();
+    notifyDataChanged();
     _notifyBookshelfRefresh();
     return true;
   }
@@ -2728,7 +2728,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     if (identical(_currentBook, bookAtStart)) {
       await _loadSettingItems();
     }
-    notifyChanged();
+    notifyDataChanged();
     // 同步书架最近编辑与字数显示
     _notifyBookshelfRefresh();
     return true;
@@ -2810,7 +2810,7 @@ mixin BookDataMixin on WorkspaceStateBase {
       await DriftStore.instance.saveSettingGroup(group);
     });
 
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 重新排序指定分组内的设定项
@@ -2869,11 +2869,11 @@ mixin BookDataMixin on WorkspaceStateBase {
         entry.updatedAt = original.updatedAt;
       }
       debugPrint('保存设定项排序失败，已还原内存顺序: $error');
-      notifyChanged();
+      notifyDataChanged();
       rethrow;
     }
 
-    notifyChanged();
+    notifyDataChanged();
 
     // 设定项排序已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -2933,7 +2933,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     _settingItems = newAllItems;
 
     // 立即通知 UI 更新，避免拖拽完成后因等待数据库写入而产生的闪烁
-    notifyChanged();
+    notifyDataChanged();
 
     try {
       // 批量写入数据库
@@ -2949,7 +2949,7 @@ mixin BookDataMixin on WorkspaceStateBase {
       }
       _settingItems = previousItems;
       debugPrint('保存设定项全局序号失败，已还原内存顺序: $error');
-      notifyChanged();
+      notifyDataChanged();
       rethrow;
     }
   }
@@ -2988,7 +2988,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     _settingGroups = groups;
 
     // 立即通知 UI 更新，避免等待数据库写入造成顺序生效延迟
-    notifyChanged();
+    notifyDataChanged();
 
     try {
       // 写入数据库，并重建设定项的全局 orderIndex（分组顺序变化会影响设定项归组顺序）
@@ -3003,11 +3003,11 @@ mixin BookDataMixin on WorkspaceStateBase {
       }
       _settingGroups = previousGroups;
       debugPrint('保存设定分组排序失败，已还原内存顺序: $error');
-      notifyChanged();
+      notifyDataChanged();
       rethrow;
     }
 
-    notifyChanged();
+    notifyDataChanged();
 
     // 分组排序已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -3137,7 +3137,7 @@ mixin BookDataMixin on WorkspaceStateBase {
 
     // 重建全局 orderIndex 并刷新设定项列表
     await _rebuildGlobalSettingOrderIndex();
-    notifyChanged();
+    notifyDataChanged();
 
     // 设定项移动已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();
@@ -3247,7 +3247,7 @@ mixin BookDataMixin on WorkspaceStateBase {
     }
 
     // 通知 UI 刷新并同步书架最近编辑/字数
-    notifyChanged();
+    notifyDataChanged();
     _notifyBookshelfRefresh();
 
     return itemsToDelete.length;
@@ -3338,7 +3338,7 @@ mixin BookDataMixin on WorkspaceStateBase {
 
     // 重建全局 orderIndex 并刷新设定项列表
     await _rebuildGlobalSettingOrderIndex();
-    notifyChanged();
+    notifyDataChanged();
 
     // 设定项移动已落盘，交由云同步服务安排一次同步
     _notifyBookshelfRefresh();

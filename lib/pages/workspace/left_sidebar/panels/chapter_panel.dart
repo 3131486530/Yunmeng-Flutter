@@ -25,6 +25,7 @@ import '../widgets/contents_top_bar.dart';
 import '../widgets/contents_sortable.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 
 /// 章节目录面板
@@ -214,7 +215,9 @@ class _ChapterPanelState extends ConsumerState<ChapterPanel>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final provider = ref.watch(workspaceStateProvider).instance;
+    // 仅跟随书籍身份变化，其它通知不触发折叠状态重载
+    ref.watchWorkspaceSlice((workspace) => workspace?.currentBook?.uuid);
+    final provider = ref.read(workspaceStateProvider).instance;
 
     // 检测书籍切换，重新加载未分卷组的折叠状态
     final bookUuid = provider.currentBook?.uuid;
@@ -252,7 +255,11 @@ class _ChapterPanelState extends ConsumerState<ChapterPanel>
   Widget build(BuildContext context) {
     super.build(context);
     final colorScheme = Theme.of(context).colorScheme;
-    final workspaceProvider = ref.watch(workspaceStateProvider).instance;
+    // 目录内容与标题、字数、未保存标记都是原地赋值，靠数据修订号感知
+    ref.watchWorkspaceSlice(
+      (workspace) => (workspace?.dataStamp, workspace?.currentTab?.id),
+    );
+    final workspaceProvider = ref.read(workspaceStateProvider).instance;
     final chapters = workspaceProvider.chapters;
 
     // 列表重建后处理待跳转的滚动偏移并重新计算吸顶分组

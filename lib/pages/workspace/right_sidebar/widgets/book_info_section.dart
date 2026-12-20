@@ -8,6 +8,7 @@ import 'package:yunmeng/core/utils/word_count_utils.dart';
 import 'package:yunmeng/shared/widgets/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 作品信息区域
 ///
@@ -19,7 +20,11 @@ class BookInfoSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final colorScheme = Theme.of(context).colorScheme;
-    final provider = ref.watch(workspaceStateProvider).instance;
+    // 书名与统计是原地赋值字段，随数据修订号刷新
+    ref.watchWorkspaceSlice(
+      (workspace) => (workspace?.currentBook, workspace?.dataStamp),
+    );
+    final provider = ref.read(workspaceStateProvider).instance;
     final book = provider.currentBook;
 
     return Column(

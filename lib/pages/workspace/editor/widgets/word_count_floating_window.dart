@@ -6,6 +6,7 @@ import 'package:re_editor/re_editor.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/providers/riverpod/settings_controller.dart';
 import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
 
 /// 字数浮窗
 ///
@@ -83,7 +84,15 @@ class _WordCountFloatingWindowState extends ConsumerState<WordCountFloatingWindo
     final String rawPosition = SettingsService.instance.wordCountFloatingPosition;
     final String position = _cornerPositions.contains(rawPosition) ? rawPosition : 'topRight';
 
-    final provider = ref.watch(workspaceStateProvider).instance;
+    // 字数随数据修订号刷新，切换标签与时序刷新各自独立
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.currentTab,
+        workspace?.sessionTracker,
+        workspace?.dataStamp,
+      ),
+    );
+    final provider = ref.read(workspaceStateProvider).instance;
     final tab = provider.currentTab;
     // 没有打开的标签页时不显示
     if (tab == null) return const SizedBox.shrink();

@@ -203,7 +203,7 @@ class WorkspaceProvider extends WorkspaceStateBase
     _restoreTabSessionIfEnabled();
 
     _isInitialized = true;
-    notifyChanged();
+    notifyDataChanged();
 
     // 初始化码字会话追踪器（加载今日码字数据，启动会话计时与时长追踪）
     await _initSessionTracker();
@@ -216,7 +216,7 @@ class WorkspaceProvider extends WorkspaceStateBase
   void toggleLeftSidebar() {
     _isLeftSidebarExpanded = !_isLeftSidebarExpanded;
     _saveLeftSidebarExpandedState();
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 设置左侧边栏展开状态
@@ -224,7 +224,7 @@ class WorkspaceProvider extends WorkspaceStateBase
     if (_isLeftSidebarExpanded != expanded) {
       _isLeftSidebarExpanded = expanded;
       _saveLeftSidebarExpandedState();
-      notifyChanged();
+      notifyDataChanged();
     }
   }
 
@@ -238,7 +238,7 @@ class WorkspaceProvider extends WorkspaceStateBase
   void setLeftSidebarSelectedIndex(int index) {
     if (_leftSidebarSelectedIndex != index) {
       _leftSidebarSelectedIndex = index;
-      notifyChanged();
+      notifyDataChanged();
     }
   }
 
@@ -250,7 +250,7 @@ class WorkspaceProvider extends WorkspaceStateBase
     if (_leftSidebarWidth != clampedWidth) {
       _leftSidebarWidth = clampedWidth;
       _saveLeftSidebarWidth();
-      notifyChanged();
+      notifyDataChanged();
     }
   }
 
@@ -266,14 +266,14 @@ class WorkspaceProvider extends WorkspaceStateBase
     _rightSidebarType = type;
     _isRightSidebarExpanded = true;
     _saveRightSidebarState();
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 关闭右侧边栏
   void closeRightSidebar() {
     _isRightSidebarExpanded = false;
     _saveRightSidebarState();
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 切换右侧边栏（如果已打开且类型相同则关闭，否则打开指定类型）
@@ -287,7 +287,7 @@ class WorkspaceProvider extends WorkspaceStateBase
       _isRightSidebarExpanded = true;
     }
     _saveRightSidebarState();
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 将右侧边栏状态保存到缓存文件
@@ -307,7 +307,7 @@ class WorkspaceProvider extends WorkspaceStateBase
     if (_rightSidebarWidth != clampedWidth) {
       _rightSidebarWidth = clampedWidth;
       _saveRightSidebarWidth();
-      notifyChanged();
+      notifyDataChanged();
     }
   }
 
@@ -346,7 +346,7 @@ class WorkspaceProvider extends WorkspaceStateBase
       changed = true;
     }
 
-    if (changed) notifyChanged();
+    if (changed) notifyDataChanged();
   }
 
   /// 内部方法：根据当前可用宽度检查并调整边栏
@@ -366,7 +366,7 @@ class WorkspaceProvider extends WorkspaceStateBase
       changed = true;
     }
 
-    if (changed) notifyChanged();
+    if (changed) notifyDataChanged();
   }
 
   // ================= 工具栏方法 =================
@@ -374,14 +374,14 @@ class WorkspaceProvider extends WorkspaceStateBase
   /// 切换工具栏展开/收起
   void toggleToolbar() {
     _isToolbarExpanded = !_isToolbarExpanded;
-    notifyChanged();
+    notifyDataChanged();
   }
 
   /// 设置工具栏展开状态
   void setToolbarExpanded(bool expanded) {
     if (_isToolbarExpanded != expanded) {
       _isToolbarExpanded = expanded;
-      notifyChanged();
+      notifyDataChanged();
     }
   }
 
@@ -391,7 +391,7 @@ class WorkspaceProvider extends WorkspaceStateBase
   void setEditorFullscreen(bool fullscreen) {
     if (_isEditorFullscreen == fullscreen) return;
     _isEditorFullscreen = fullscreen;
-    notifyChanged();
+    notifyDataChanged();
   }
 
   // ================= 资源释放 =================
