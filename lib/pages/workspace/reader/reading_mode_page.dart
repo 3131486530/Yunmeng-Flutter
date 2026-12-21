@@ -1016,6 +1016,9 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// 本章读完：单章循环回章首，否则续读下一章，已是最后一章则结束
   void _onChapterSpokenOut() {
     if (!mounted || !_ttsEnabled) return;
+    // 听书听到章末等同读完本章：目录里的已读与阅读进度要跟着走，
+    // 否则纯听书场景永远不会留下已读记录
+    _markChapterRead(_chapterIndex);
     if (_tts.loopChapter) {
       _pendingRevealParagraph = 0;
       _speakFrom(0);
@@ -1269,7 +1272,15 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     if (!mounted) return;
     if (_pages.isEmpty) return;
     if (_pageIndex < _pages.length - 1) return;
-    final int chapter = _chapterIndex;
+    _markChapterRead(_chapterIndex);
+  }
+
+  /// 把指定章节记为已读（重复调用无副作用）
+  ///
+  /// 翻页到末页与听书读到章末都会走到这里，集中一处判断已读，避免两套判定打架。
+  void _markChapterRead(int chapter) {
+    if (!mounted) return;
+    if (chapter < 0 || chapter >= widget.chapters.length) return;
     if (_readChapters.contains(chapter)) return;
     setState(() => _readChapters.add(chapter));
     _persistReadChapters();
@@ -2435,6 +2446,32 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     // 章节条目不固定高（章名过长会换行），这里用与条目一致的字体逐条量文本
     // 高度累加成偏移；量偏了也只是初始位置差一点，照样能手动滚。
     final ScrollController catalogController = ScrollController();
+    // 长篇目录动辄几百话，靠滚动找章太低效：这里按章名即时过滤
+    final TextEditingController catalogSearch = TextEditingController();
+    String catalogQueryCache = '';
+    List<int> catalogFiltered = const <int>[];
+    List<int> filterCatalog(String raw) {
+      final String query = raw.trim().toLowerCase();
+      if (query == catalogQueryCache) return catalogFiltered;
+      catalogQueryCache = query;
+      if (query.isEmpty) {
+        catalogFiltered = List<int>.generate(
+          widget.chapters.length,
+          (int i) => i,
+        );
+        return catalogFiltered;
+      }
+      final List<int> hits = <int>[];
+      for (int i = 0; i < widget.chapters.length; i++) {
+        // 用与条目一致的动态解析器：搜得到的文字就是列表里看到的文字
+        if (_resolveChapterTitle(i).toLowerCase().contains(query)) {
+          hits.add(i);
+        }
+      }
+      catalogFiltered = hits;
+      return hits;
+    }
+
     final double catalogOffset = _catalogOffsetFor(
       _chapterIndex,
       MediaQuery.sizeOf(context).width,
@@ -2529,51 +2566,152 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                   ),
                 ),
                 const Divider(height: 1),
-                Flexible(
-                  child: ListView.builder(
-                    controller: catalogController,
-                    itemCount: widget.chapters.length,
-                    itemBuilder: (BuildContext context, int index) {
-                      final bool current = index == _chapterIndex;
-                      final bool read = _readChapters.contains(index);
-                      // 用 InkWell + 自适应高度的文本替代 ListTile：
-                      // 章节名过长时自动换行显示多行，高度随行数增长，不再被固定行高裁剪
-                      return InkWell(
-                        onTap: () {
-                          _pauseForManualTurn();
-                          _hideSelectionBar();
-                          Navigator.of(sheetContext).pop();
-                          if (index == _chapterIndex) return;
-                          // 切章后回到纯阅读状态，顶部功能条一并收起
-                          setState(() => _chromeVisible = false);
-                          _loadChapter(index);
-                        },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 14,
-                          ),
-                          child: Text(
-                            _resolveChapterTitle(index),
-                            softWrap: true,
+                // 搜索框常驻：不用先点开某个开关，拉下目录就能直接找章
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                  child: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: catalogSearch,
+                    builder:
+                        (
+                          BuildContext context,
+                          TextEditingValue value,
+                          Widget? child,
+                        ) {
+                          return TextField(
+                            controller: catalogSearch,
+                            textInputAction: TextInputAction.search,
                             style: TextStyle(
-                              height: 1.4,
                               fontFamily: SettingsService.instance.fontFamily,
-                              fontSize: 15.5,
-                              // 读过的章标题淡一档，不用读完记不住读到哪
-                              color: current
-                                  ? Theme.of(context).colorScheme.primary
-                                  : read
-                                  ? color.withValues(alpha: 0.55)
-                                  : color,
-                              fontWeight: current
-                                  ? FontWeight.w600
-                                  : FontWeight.normal,
+                              fontSize: 14,
+                              color: color,
                             ),
-                          ),
-                        ),
-                      );
-                    },
+                            decoration: InputDecoration(
+                              isDense: true,
+                              hintText: '搜索章节名',
+                              hintStyle: TextStyle(
+                                fontFamily:
+                                    SettingsService.instance.fontFamily,
+                                fontSize: 14,
+                                color: color.withValues(alpha: 0.45),
+                              ),
+                              prefixIcon: Icon(
+                                Icons.search_rounded,
+                                size: 20,
+                                color: color.withValues(alpha: 0.6),
+                              ),
+                              prefixIconConstraints: const BoxConstraints(
+                                minWidth: 34,
+                                minHeight: 34,
+                              ),
+                              suffixIcon: value.text.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      iconSize: 18,
+                                      padding: EdgeInsets.zero,
+                                      visualDensity: VisualDensity.compact,
+                                      constraints: const BoxConstraints(),
+                                      onPressed: catalogSearch.clear,
+                                      icon: const Icon(Icons.close_rounded),
+                                      color: color.withValues(alpha: 0.6),
+                                      tooltip: '清除',
+                                    ),
+                              suffixIconConstraints: const BoxConstraints(
+                                minWidth: 34,
+                                minHeight: 34,
+                              ),
+                              filled: true,
+                              fillColor: color.withValues(alpha: 0.06),
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 10,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(20),
+                                borderSide: BorderSide.none,
+                              ),
+                            ),
+                          );
+                        },
+                  ),
+                ),
+                Flexible(
+                  child: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: catalogSearch,
+                    builder:
+                        (
+                          BuildContext context,
+                          TextEditingValue value,
+                          Widget? child,
+                        ) {
+                          final List<int> indices = filterCatalog(value.text);
+                          if (indices.isEmpty) {
+                            // 搜不到就明确说搜不到，别让用户对着一片空白以为列表没加载
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 28,
+                                horizontal: 16,
+                              ),
+                              child: Text(
+                                '没有匹配「${value.text.trim()}」的章节',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontFamily:
+                                      SettingsService.instance.fontFamily,
+                                  fontSize: 14,
+                                  color: color.withValues(alpha: 0.55),
+                                ),
+                              ),
+                            );
+                          }
+                          return ListView.builder(
+                            controller: catalogController,
+                            itemCount: indices.length,
+                            itemBuilder: (BuildContext context, int position) {
+                              final int index = indices[position];
+                              final bool current = index == _chapterIndex;
+                              final bool read = _readChapters.contains(index);
+                              // 用 InkWell + 自适应高度的文本替代 ListTile：
+                              // 章节名过长时自动换行显示多行，高度随行数增长，不再被固定行高裁剪
+                              return InkWell(
+                                onTap: () {
+                                  _pauseForManualTurn();
+                                  _hideSelectionBar();
+                                  Navigator.of(sheetContext).pop();
+                                  if (index == _chapterIndex) return;
+                                  // 切章后回到纯阅读状态，顶部功能条一并收起
+                                  setState(() => _chromeVisible = false);
+                                  _loadChapter(index);
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 14,
+                                  ),
+                                  child: Text(
+                                    _resolveChapterTitle(index),
+                                    softWrap: true,
+                                    style: TextStyle(
+                                      height: 1.4,
+                                      fontFamily:
+                                          SettingsService.instance.fontFamily,
+                                      fontSize: 15.5,
+                                      // 读过的章标题淡一档，不用读完记不住读到哪
+                                      color: current
+                                          ? Theme.of(
+                                              context,
+                                            ).colorScheme.primary
+                                          : read
+                                          ? color.withValues(alpha: 0.55)
+                                          : color,
+                                      fontWeight: current
+                                          ? FontWeight.w600
+                                          : FontWeight.normal,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          );
+                        },
                   ),
                 ),
               ],
@@ -2583,10 +2721,10 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       },
     ).whenComplete(() {
       // 面板关闭动画收尾时列表可能还在读滚动位置，下一帧再释放控制器
-      Future<void>.delayed(
-        const Duration(milliseconds: 16),
-        catalogController.dispose,
-      );
+      Future<void>.delayed(const Duration(milliseconds: 16), () {
+        catalogController.dispose();
+        catalogSearch.dispose();
+      });
     });
   }
 
