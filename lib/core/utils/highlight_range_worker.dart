@@ -251,6 +251,19 @@ const int _rulesCacheLimit = 8;
 
 final Map<_RulesKey, _CompiledRules> _rulesCache = <_RulesKey, _CompiledRules>{};
 
+/// 上一次取到的规则，以及它的键要素
+///
+/// 词库与配色通常整章不变，正文每输入一个字都要取一次规则：缓存表虽然按值
+/// 查找，但取一次键仍要为大纲配色摊一层 ARGB 表、算一遍哈希再查一次表。这里
+/// 留一格「上次的键要素 + 对应规则」，逐项比一致就直接返回，全程不建键对象、
+/// 不查表、不分配新表。
+///
+/// 记着的规则被缓存淘汰时会一并清空，命中语义与逐次查表保持一致。
+String? _lastRulesSignature;
+bool _lastRulesCtrlPressed = false;
+Int32List _lastRulesOutlineArgbs = Int32List(0);
+_CompiledRules? _lastRules;
+
 /// 规则缓存键
 ///
 /// 配置签名覆盖了各开关与词库修订号，但大纲关键词的配色不进签名；这里把当前
@@ -311,10 +324,66 @@ _RulesKey _rulesKeyOf(HighlightComputeRequest request) {
   return _RulesKey(request.signature, true, codes);
 }
 
+/// 本次请求的键要素是否与记着的那份一致
+///
+/// 与 [_RulesKey] 的相等判定同口径：签名、控制键状态、大纲配色 ARGB 逐项比。
+/// 不按控制键时配色不参与编译，也就不必逐个转 ARGB 比一遍。
+bool _sameLastRules(HighlightComputeRequest request) {
+  if (request.ctrlPressed != _lastRulesCtrlPressed) return false;
+  if (request.signature != _lastRulesSignature) return false;
+  if (!request.ctrlPressed) return true;
+  final List<Color> colors = request.outlineColors;
+  final Int32List argbs = _lastRulesOutlineArgbs;
+  final int length = colors.length;
+  if (argbs.length != length) return false;
+  for (int i = 0; i < length; i++) {
+    if (argbs[i] != colors[i].toARGB32()) return false;
+  }
+  return true;
+}
+
+/// 记下本次取到的规则，供下一次输入先比一遍
+void _rememberRules(
+  HighlightComputeRequest request,
+  _CompiledRules rules,
+) {
+  _lastRulesSignature = request.signature;
+  _lastRulesCtrlPressed = request.ctrlPressed;
+  // 不按控制键时配色不进键，清空即可，下次按下时再重新摊一遍
+  final int length = request.ctrlPressed ? request.outlineColors.length : 0;
+  Int32List argbs = _lastRulesOutlineArgbs;
+  if (argbs.length != length) {
+    argbs = length == 0 ? Int32List(0) : Int32List(length);
+  }
+  if (length > 0) {
+    final List<Color> colors = request.outlineColors;
+    for (int i = 0; i < length; i++) {
+      argbs[i] = colors[i].toARGB32();
+    }
+  }
+  _lastRulesOutlineArgbs = argbs;
+  _lastRules = rules;
+}
+
+/// 作废单槽快路径（缓存的规则被淘汰时用，避免留着表里已经没有的那份）
+void _forgetLastRules() {
+  _lastRulesSignature = null;
+  _lastRulesCtrlPressed = false;
+  _lastRulesOutlineArgbs = Int32List(0);
+  _lastRules = null;
+}
+
 _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
+  // 上一次的键要素一致就直接复用，正文连续输入时九成以上走这条路径
+  final _CompiledRules? lastRules = _lastRules;
+  if (lastRules != null && _sameLastRules(request)) return lastRules;
+
   final _RulesKey key = _rulesKeyOf(request);
   final _CompiledRules? cached = _rulesCache[key];
-  if (cached != null) return cached;
+  if (cached != null) {
+    _rememberRules(request, cached);
+    return cached;
+  }
 
   KeywordMultiMatcher? literalMatcher;
   final List<int> literalSlots = <int>[];
@@ -386,9 +455,13 @@ _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
   // 规则切换不频繁，缓存满了淘汰最早写入的一份，不整体清空：刚用完的规则
   // 下一次输入还要接着用，清空等于每按一次都重建一遍前缀树
   if (_rulesCache.length >= _rulesCacheLimit) {
-    _rulesCache.remove(_rulesCache.keys.first);
+    final _CompiledRules? evicted = _rulesCache.remove(_rulesCache.keys.first);
+    // 淘汰掉的若正是快路径记着的那份，快路径一并作废：下次按原逻辑重编，
+    // 命中行为与逐次查表完全一致
+    if (identical(evicted, _lastRules)) _forgetLastRules();
   }
   _rulesCache[key] = compiled;
+  _rememberRules(request, compiled);
   return compiled;
 }
 
