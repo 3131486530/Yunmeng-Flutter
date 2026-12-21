@@ -86,12 +86,45 @@ class KeywordMultiMatcher {
   /// 在 [text] 中查找全部关键词命中，结果按起始位置升序
   ///
   /// [text] 需与关键词大小写口径一致（调用方自行决定是否先统一小写）。
+  /// 上一次匹配用的「各关键词已命中终点」表
+  ///
+  /// 表长只跟词库大小有关，词库不变时复用同一块内存再清零，比每次匹配都新
+  /// 分配一个定长列表省事
+  List<int> _lastEnd = <int>[];
+
+  /// [findMatches] 用的复用缓冲（起点、终点、词条下标三元组）
+  final List<int> _matchScratch = <int>[];
+
   List<KeywordHit> findMatches(String text) {
-    final int textLength = text.length;
-    if (_keywords.isEmpty || textLength == 0) return const <KeywordHit>[];
+    final int hitCount = findMatchesInto(text, _matchScratch);
+    if (hitCount == 0) return const <KeywordHit>[];
+    final List<int> flat = _matchScratch;
     final List<KeywordHit> hits = <KeywordHit>[];
+    for (int h = 0; h < hitCount * 3; h += 3) {
+      hits.add(KeywordHit(flat[h], flat[h + 1], flat[h + 2]));
+    }
+    return hits;
+  }
+
+  /// 把全部命中按三元组（起点、终点、词条下标）写进 [out]，返回命中条数
+  ///
+  /// 渲染热路径每帧都要用命中结果，若为每次命中都分配一个 [KeywordHit] 对象，
+  /// 密集命中时要扔掉成百上千个短命对象；改成写进调用方提供的可复用缓冲后，
+  /// 这条路径只剩三次 `add`。返回条数而不是列表长度，是为了让调用方拿到的
+  /// 三元组个数与 [out] 里可能残留的旧内容区分开。
+  int findMatchesInto(String text, List<int> out) {
+    out.clear();
+    final int textLength = text.length;
+    if (_keywords.isEmpty || textLength == 0) return 0;
     // 记录每个关键词上一次命中的结束位置，保证同一关键词不重叠
-    final List<int> lastEnd = List<int>.filled(_keywords.length, 0);
+    final int patternCount = _keywords.length;
+    List<int> lastEnd = _lastEnd;
+    if (lastEnd.length == patternCount) {
+      lastEnd.fillRange(0, patternCount, 0);
+    } else {
+      lastEnd = List<int>.filled(patternCount, 0);
+      _lastEnd = lastEnd;
+    }
     final List<Uint32List?> rootBlocks = _rootBlocks;
     for (int start = 0; start < textLength; start++) {
       // 首字符先查根节点的分块表：绝大多数起点在这一步就被排除，省掉整条
@@ -109,7 +142,9 @@ class KeywordMultiMatcher {
           for (final int pattern in outs) {
             if (lastEnd[pattern] > start) continue;
             lastEnd[pattern] = end;
-            hits.add(KeywordHit(start, end, pattern));
+            out.add(start);
+            out.add(end);
+            out.add(pattern);
           }
         }
         i++;
@@ -119,7 +154,7 @@ class KeywordMultiMatcher {
         node = next;
       }
     }
-    return hits;
+    return out.length ~/ 3;
   }
 }
 

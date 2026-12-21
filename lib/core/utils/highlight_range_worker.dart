@@ -152,6 +152,12 @@ class HighlightTextPatch {
   final String insertText;
 }
 
+/// 关键词命中结果的复用缓冲
+///
+/// 自定义词条与大纲关键词分支在同一帧里先后使用它，用完即弃；worker 内一次
+/// 只处理一个请求，主 isolate 的同步降级路径同样是单飞调用，不会跨帧残留。
+final List<int> _hitScratch = <int>[];
+
 /// 已编译的规则缓存
 ///
 /// 正文每输入一个字都会重新解析，但词库通常不变；把前缀树与正则的编译结果
@@ -163,6 +169,7 @@ class _CompiledRules {
     required this.literalSlots,
     required this.regexes,
     required this.sensitiveMatcher,
+    required this.sensitiveLengths,
     required this.outlineMatcher,
     required this.outlineColors,
   });
@@ -171,6 +178,11 @@ class _CompiledRules {
   final List<int> literalSlots;
   final List<MapEntry<int, RegExp>> regexes;
   final KeywordMultiMatcher? sensitiveMatcher;
+
+  /// 敏感词条长度表
+  ///
+  /// 词库不变时词条长度也不会变，随规则缓存一起留着，省掉每帧摊平一遍
+  final List<int> sensitiveLengths;
 
   /// 大纲关键词的前缀树
   ///
@@ -230,11 +242,15 @@ _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
   }
 
   KeywordMultiMatcher? sensitiveMatcher;
+  List<int> sensitiveLengths = const <int>[];
   if (request.sensitiveEnabled && request.sensitiveWords.isNotEmpty) {
     final KeywordMultiMatcher matcher = KeywordMultiMatcher(
       request.sensitiveWords,
     );
-    if (!matcher.isEmpty) sensitiveMatcher = matcher;
+    if (!matcher.isEmpty) {
+      sensitiveMatcher = matcher;
+      sensitiveLengths = HighlightRangeResolver.sensitiveWordLengths(matcher);
+    }
   }
 
   KeywordMultiMatcher? outlineMatcher;
@@ -266,6 +282,7 @@ _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
     literalSlots: literalSlots,
     regexes: regexes,
     sensitiveMatcher: sensitiveMatcher,
+    sensitiveLengths: sensitiveLengths,
     outlineMatcher: outlineMatcher,
     outlineColors: outlineColors,
   );
@@ -418,12 +435,16 @@ HighlightComputeResult computeHighlightRanges(
     final KeywordMultiMatcher? matcher = compiled.literalMatcher;
     if (matcher != null) {
       final List<int> slots = compiled.literalSlots;
-      for (final KeywordHit hit in matcher.findMatches(text)) {
-        final int slot = slots[hit.pattern];
+      // 命中结果直接写进复用缓冲，不再为每次命中分配 KeywordHit 对象，
+      // 也不再多一层结果列表
+      final List<int> hits = _hitScratch;
+      final int hitCount = matcher.findMatchesInto(text, hits);
+      for (int h = 0; h < hitCount * 3; h += 3) {
+        final int slot = slots[hits[h + 2]];
         (perItem[slot] ??= <HighlightRange>[]).add(
           HighlightRange(
-            hit.start,
-            hit.end,
+            hits[h],
+            hits[h + 1],
             items[slot].color,
             HighlightRangeResolver.customKeywordPriority,
             fontWeight: request.highlightBold ? FontWeight.bold : null,
@@ -446,19 +467,17 @@ HighlightComputeResult computeHighlightRanges(
     if (matcher != null) {
       // 单遍扫描拿到全部命中，再按长度从长到短裁决占位：长词优先、区间互不
       // 重叠，结果与原先「每个关键词各扫一遍全文」一致，但省掉逐词全文扫描
-      final List<KeywordHit> hits = List<KeywordHit>.of(
-        matcher.findMatches(text),
-      );
+      final List<int> hits = _hitScratch;
+      final int hitCount = matcher.findMatchesInto(text, hits);
       // 排序键打包成单个整数：先按长度降序、长度相同按起点升序，再拿原始下标做
       // 末位打破平手，比较器里只剩一次整数比较，不必每比一次都进闭包取字段
-      final int hitCount = hits.length;
       final int hitBase = text.length + 1;
       final List<int> hitOrder = List<int>.generate(
         hitCount,
         (int i) {
-          final KeywordHit hit = hits[i];
-          final int weight = hitBase - (hit.end - hit.start);
-          return (weight * hitBase + hit.start) * hitCount + i;
+          final int offset = i * 3;
+          final int weight = hitBase - (hits[offset + 1] - hits[offset]);
+          return (weight * hitBase + hits[offset]) * hitCount + i;
         },
         growable: false,
       )..sort();
@@ -471,11 +490,12 @@ HighlightComputeResult computeHighlightRanges(
       final List<int> acceptedStarts = <int>[];
       final List<int> acceptedEnds = <int>[];
       for (int hi = 0; hi < hitCount; hi++) {
-        final KeywordHit hit = hits[hitOrder[hi] % hitCount];
+        final int offset = (hitOrder[hi] % hitCount) * 3;
+        final int hitStart = hits[offset];
+        final int hitEnd = hits[offset + 1];
         // 二分找第一个「起点不早于本段终点」的已接受区间，只需再看它前一个
         int low = 0;
         int high = acceptedStarts.length;
-        final int hitEnd = hit.end;
         while (low < high) {
           final int mid = (low + high) >> 1;
           if (acceptedStarts[mid] < hitEnd) {
@@ -485,17 +505,17 @@ HighlightComputeResult computeHighlightRanges(
           }
         }
         // 与已接受的更长关键词重叠，整段丢弃，避免两层着色在边界处叠加
-        if (low > 0 && acceptedEnds[low - 1] > hit.start) continue;
-        acceptedStarts.insert(low, hit.start);
+        if (low > 0 && acceptedEnds[low - 1] > hitStart) continue;
+        acceptedStarts.insert(low, hitStart);
         acceptedEnds.insert(low, hitEnd);
-        outlineStarts.add(hit.start);
-        outlineEnds.add(hit.end);
-        outlineKeywords.add(keywords[hit.pattern]);
+        outlineStarts.add(hitStart);
+        outlineEnds.add(hitEnd);
+        outlineKeywords.add(keywords[hits[offset + 2]]);
         ranges.add(
           HighlightRange(
-            hit.start,
-            hit.end,
-            colors[hit.pattern],
+            hitStart,
+            hitEnd,
+            colors[hits[offset + 2]],
             HighlightRangeResolver.outlineKeywordPriority,
             fontWeight: FontWeight.w500,
           ),
@@ -512,6 +532,7 @@ HighlightComputeResult computeHighlightRanges(
           text,
           matcher,
           request.sensitiveColor,
+          matchedLengths: rules!.sensitiveLengths,
         ),
       );
     }

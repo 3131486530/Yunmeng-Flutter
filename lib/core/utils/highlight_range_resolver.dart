@@ -168,26 +168,23 @@ class HighlightRangeResolver {
   static List<HighlightRange> resolveSensitiveWordRanges(
     String text,
     KeywordMultiMatcher matcher,
-    Color color,
-  ) {
+    Color color, {
+    List<int>? matchedLengths,
+  }) {
     if (text.isEmpty || matcher.isEmpty) return const <HighlightRange>[];
-    final String lowerText = text.toLowerCase();
+    // 正文里没有带大小写映射的码元时（纯中文、日文、韩文与 ASCII 小写字母），
+    // 折叠结果与原串完全一致，跳过 toLowerCase 省掉每帧一次整章字符串分配
+    final String lowerText = _needsCaseFold(text) ? text.toLowerCase() : text;
     final List<KeywordHit> hits = matcher.findMatches(lowerText);
     if (hits.isEmpty) return const <HighlightRange>[];
 
     // 按词长降序、起点升序排列：合并重叠时同优先级下先出现者生效，
     // 由此保持「长词优先着色」的既有表现
-    final List<String> matched = matcher.keywords;
-    // 比较器会被调用 O(k log k) 次，每次进 getter 取一次字符串长度不划算；
-    // 先把各词条长度摊平到一个数组，比较时只做两次数组下标加一次比较
-    final List<int> matchedLengths = List<int>.generate(
-      matched.length,
-      (int index) => matched[index].length,
-      growable: false,
-    );
+    // 词库不变时词条长度表也不变，由调用方随规则缓存传进来，省掉每帧摊平
+    final List<int> lengths = matchedLengths ?? sensitiveWordLengths(matcher);
     hits.sort((KeywordHit a, KeywordHit b) {
       final int byLength =
-          matchedLengths[b.pattern].compareTo(matchedLengths[a.pattern]);
+          lengths[b.pattern].compareTo(lengths[a.pattern]);
       if (byLength != 0) return byLength;
       return a.start.compareTo(b.start);
     });
@@ -205,6 +202,53 @@ class HighlightRangeResolver {
       ));
     }
     return ranges;
+  }
+
+  /// 摊平敏感词词条长度
+  ///
+  /// 比较器会被调用 O(k log k) 次，每次进 getter 取一次字符串长度不划算；
+  /// 先把各词条长度摊平到一个数组，比较时只做两次数组下标加一次比较。
+  /// 词库不变时这份表也不变，调用方可以随规则缓存留着跨帧复用。
+  static List<int> sensitiveWordLengths(KeywordMultiMatcher matcher) {
+    final List<String> matched = matcher.keywords;
+    return List<int>.generate(
+      matched.length,
+      (int index) => matched[index].length,
+      growable: false,
+    );
+  }
+
+  /// 正文是否含有带大小写映射的码元
+  ///
+  /// 敏感词匹配前要把正文折叠成小写，而 `toLowerCase` 对十多万字的整章正文
+  /// 每次都要整串遍历并新分配一份字符串；中文小说正文几乎不含带大小写的
+  /// 字母，折叠结果与原串完全一致，此时直接复用原串即可。
+  /// 只放行确定没有大小写映射的区段，其余码元（含代理对）一律保守折叠，
+  /// 正确性仍交给 `toLowerCase`。
+  static bool _needsCaseFold(String text) {
+    for (int i = 0; i < text.length; i++) {
+      final int unit = text.codeUnitAt(i);
+      if (unit < 0x80) {
+        if (unit >= 0x41 && unit <= 0x5A) return true;
+        continue;
+      }
+      if (!_isCaselessUnit(unit)) return true;
+    }
+    return false;
+  }
+
+  /// 该码元是否确定没有大小写映射（汉字、假名、谚文与全角非字母标点）
+  static bool _isCaselessUnit(int unit) {
+    return (unit >= 0x3000 && unit <= 0x303F) ||
+        (unit >= 0x3040 && unit <= 0x30FF) ||
+        (unit >= 0x3130 && unit <= 0x318F) ||
+        (unit >= 0x3400 && unit <= 0x4DBF) ||
+        (unit >= 0x4E00 && unit <= 0x9FFF) ||
+        (unit >= 0xAC00 && unit <= 0xD7AF) ||
+        (unit >= 0xF900 && unit <= 0xFAFF) ||
+        (unit >= 0xFF01 && unit <= 0xFF20) ||
+        (unit >= 0xFF3B && unit <= 0xFF40) ||
+        (unit >= 0xFF5B && unit <= 0xFF65);
   }
 
   /// 合并带颜色的范围，处理重叠区域（高优先级覆盖低优先级）
