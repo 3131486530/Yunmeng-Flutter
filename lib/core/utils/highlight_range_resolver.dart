@@ -58,6 +58,14 @@ class HighlightRange {
 class HighlightRangeResolver {
   HighlightRangeResolver._();
 
+  /// 敏感词命中缓冲
+  ///
+  /// 每处命中都新建一个对象时，正文里敏感词成片出现就是单帧上万次分配；
+  /// 这里复用同一份扁平缓冲，命中按「起点、终点、词条下标」三元组写入。
+  /// 解析过程不重入、中途不让出，同一 isolate 内反复复用不会互相覆盖；
+  /// 若将来改成并发调用，必须改为按调用隔离缓冲。
+  static final List<int> _sensitiveScratch = <int>[];
+
   /// 对话高亮优先级（最低）
   static const int dialoguePriority = 0;
 
@@ -175,25 +183,38 @@ class HighlightRangeResolver {
     // 正文里没有带大小写映射的码元时（纯中文、日文、韩文与 ASCII 小写字母），
     // 折叠结果与原串完全一致，跳过 toLowerCase 省掉每帧一次整章字符串分配
     final String lowerText = _needsCaseFold(text) ? text.toLowerCase() : text;
-    final List<KeywordHit> hits = matcher.findMatches(lowerText);
-    if (hits.isEmpty) return const <HighlightRange>[];
+    // 命中直接写进复用缓冲，不再为每一处命中新建 KeywordHit 再攒成列表：
+    // 扁平三元组与对象列表逐项等价，条数由 out.length ~/ 3 得出
+    final int hitCount = matcher.findMatchesInto(lowerText, _sensitiveScratch);
+    if (hitCount == 0) return const <HighlightRange>[];
+    final List<int> flat = _sensitiveScratch;
 
     // 按词长降序、起点升序排列：合并重叠时同优先级下先出现者生效，
     // 由此保持「长词优先着色」的既有表现
     // 词库不变时词条长度表也不变，由调用方随规则缓存传进来，省掉每帧摊平
     final List<int> lengths = matchedLengths ?? sensitiveWordLengths(matcher);
-    hits.sort((KeywordHit a, KeywordHit b) {
+    // 排序只搬下标，三元组留在缓冲里不动：比较器里只剩几次数组下标与整数
+    // 比较。键为「词长降序、起点升序」，末尾补原始顺序把顺序定成全序，同词长
+    // 同起点的两条命中不再依赖排序实现是否稳定，逐帧结果可复现
+    final List<int> order =
+        List<int>.generate(hitCount, (int i) => i, growable: false);
+    order.sort((int a, int b) {
+      final int offsetA = a * 3;
+      final int offsetB = b * 3;
       final int byLength =
-          lengths[b.pattern].compareTo(lengths[a.pattern]);
+          lengths[flat[offsetB + 2]].compareTo(lengths[flat[offsetA + 2]]);
       if (byLength != 0) return byLength;
-      return a.start.compareTo(b.start);
+      final int byStart = flat[offsetA].compareTo(flat[offsetB]);
+      if (byStart != 0) return byStart;
+      return a.compareTo(b);
     });
 
     final List<HighlightRange> ranges = <HighlightRange>[];
-    for (final KeywordHit hit in hits) {
+    for (int i = 0; i < hitCount; i++) {
+      final int offset = order[i] * 3;
       ranges.add(HighlightRange(
-        hit.start,
-        hit.end,
+        flat[offset],
+        flat[offset + 1],
         color,
         sensitiveWordPriority,
         fontWeight: FontWeight.w600,

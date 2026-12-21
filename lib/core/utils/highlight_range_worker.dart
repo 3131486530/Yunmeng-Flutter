@@ -329,7 +329,8 @@ class HighlightLineStartsHint {
 ///
 /// 结果与逐码元重扫整章逐项一致；差分字段与正文长度对不上（说明缓存与正文不是
 /// 同一版本）时退回整章重扫，宁可多扫一遍也不给出错位的行首。
-List<int> _lineStartsWithHint(String text, HighlightLineStartsHint hint) {
+/// 主 isolate 的编辑增量路径与 worker 共用这一实现，两条路径的行首表来源一致。
+List<int> lineStartsWithHint(String text, HighlightLineStartsHint hint) {
   final List<int> previous = hint.previousStarts;
   final int oldLength = hint.previousLength;
   final int prefix = hint.prefixLength;
@@ -547,7 +548,7 @@ HighlightComputeResult computeHighlightRanges(
   } else if (lineStartsHint == null) {
     lineStarts = HighlightRangeResolver.lineStarts(text);
   } else {
-    lineStarts = _lineStartsWithHint(text, lineStartsHint);
+    lineStarts = lineStartsWithHint(text, lineStartsHint);
   }
 
   return HighlightComputeResult(

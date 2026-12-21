@@ -113,6 +113,10 @@ class ReEditorSpanBuilder {
   /// 缓存：每一行在全文中的起始偏移量
   List<int> _lineStarts = const [];
 
+  /// [_lineStarts] 是按哪一版正文算出来的；与该版正文不是同一对象时
+  /// 说明行首表已过期，下次编辑只能整章重扫，不能按增量平移
+  String? _lineStartsText;
+
   /// 缓存：每一行在全文中的起始偏移量（句首开关开启时单独维护）
   ///
   /// 高亮范围为空时 [_lineStarts] 会被清空，句首渲染仍需按行取全文偏移，
@@ -150,6 +154,9 @@ class ReEditorSpanBuilder {
   bool _asyncParseInFlight = false;
   /// 在飞期间收到的最新请求，解析返回后立即补发，保证停手后一次着色到位
   HighlightComputeRequest? _pendingRequest;
+
+  /// [_pendingRequest] 对应的正文，随结果一起回传，用于给行首表打版本标记
+  String? _pendingText;
   int _pendingRequestId = 0;
   /// 最近一批结果中失效的行区间（含端点），无变化时 first > last
   int _firstDirtyLine = 0;
@@ -181,7 +188,7 @@ class ReEditorSpanBuilder {
       // 短文同步解析，顺带作废可能在途的后台结果
       _asyncParseTimer?.cancel();
       _asyncParseRequestId++;
-      _applyResult(computeHighlightRanges(request));
+      _applyResult(computeHighlightRanges(request), text);
       return;
     }
     _scheduleAsyncParse(context, text);
@@ -515,13 +522,17 @@ class ReEditorSpanBuilder {
   }
 
   /// 接收解析结果，刷新逐行切片所需的缓存；返回本次是否有可见变化
-  bool _applyResult(HighlightComputeResult result) {
+  ///
+  /// [text] 是这份结果对应的正文，用于给行首表打版本标记：正文在后台解析期间
+  /// 又变过时两者不是同一对象，标记清空，下次数不到增量就整章重扫
+  bool _applyResult(HighlightComputeResult result, [String? text]) {
     final List<HighlightRange> previousRanges = _ranges;
     final List<int> previousLineStarts = _lineStarts;
     final bool rangesChanged = !_sameRanges(previousRanges, result.ranges);
     final bool linesChanged = !_sameInts(previousLineStarts, result.lineStarts);
     _ranges = result.ranges;
     _lineStarts = result.lineStarts;
+    _lineStartsText = identical(text, _text) ? text : null;
     _rangesVersion++;
     _lineRangesCache.clear();
     _firstDirtyLine = 0;
@@ -551,8 +562,12 @@ class ReEditorSpanBuilder {
     final HighlightComputeRequest request = _buildRequest(context, text);
     // 旧范围已按编辑增量平移，这里只做长度兜底，避免着色串到行尾之外
     _ranges = _clipRanges(_ranges, text.length);
-    if (_ranges.isEmpty) _lineStarts = const <int>[];
+    if (_ranges.isEmpty) {
+      _lineStarts = const <int>[];
+      _lineStartsText = null;
+    }
     _pendingRequest = request;
+    _pendingText = text;
     _pendingRequestId = requestId;
     _asyncParseTimer?.cancel();
     // 不再固定等 90ms：压到一帧后提交，停手即起算；连续输入由在飞合并吸收
@@ -565,11 +580,17 @@ class ReEditorSpanBuilder {
     final HighlightComputeRequest? request = _pendingRequest;
     if (request == null) return;
     _pendingRequest = null;
-    _runAsyncParse(request, _pendingRequestId);
+    final String? text = _pendingText;
+    _pendingText = null;
+    _runAsyncParse(request, _pendingRequestId, text);
   }
 
   /// 执行一次后台解析，过期结果直接丢弃；返回后若有挂起请求立即补发
-  Future<void> _runAsyncParse(HighlightComputeRequest request, int requestId) async {
+  Future<void> _runAsyncParse(
+    HighlightComputeRequest request,
+    int requestId,
+    String? text,
+  ) async {
     _asyncParseInFlight = true;
     final HighlightComputeResult result;
     try {
@@ -580,7 +601,7 @@ class ReEditorSpanBuilder {
     // 等待期间又有新输入，本次结果已过期，交给最后一次请求着色
     if (requestId == _asyncParseRequestId) {
       // 结果没有任何可见变化时跳过重绘，避免整屏无谓刷新
-      if (_applyResult(result)) {
+      if (_applyResult(result, text)) {
         onRangesUpdated?.call();
       }
     }
@@ -605,24 +626,41 @@ class ReEditorSpanBuilder {
   void _shiftRangesForEdit(String previous, String current) {
     final int previousLength = previous.length;
     final int currentLength = current.length;
-    // 行首偏移表必须跟着文本重建，否则逐行切片会错行
-    _lineStarts = HighlightRangeResolver.lineStarts(current);
-    _rangesVersion++;
-    _lineRangesCache.clear();
-    if (_ranges.isEmpty) return;
     final int shortest = previousLength < currentLength ? previousLength : currentLength;
+    // 先算公共前后缀：行首表的增量重算要靠它定位改动段，范围平移也复用同一组值
     int prefix = 0;
     while (prefix < shortest &&
         previous.codeUnitAt(prefix) == current.codeUnitAt(prefix)) {
       prefix++;
     }
-    if (prefix == shortest && previousLength == currentLength) return;
     int suffix = 0;
     while (suffix < shortest - prefix &&
         previous.codeUnitAt(previousLength - 1 - suffix) ==
             current.codeUnitAt(currentLength - 1 - suffix)) {
       suffix++;
     }
+    // 行首偏移表必须跟着文本重建，否则逐行切片会错行；编辑只动光标附近几行，
+    // 缓存里的行首表确认是上一版正文生成的就按改动段局部重算——十万字长章节
+    // 每敲一个键省掉一次全文扫换行与整表分配
+    final List<int>? cachedStarts =
+        identical(_lineStartsText, previous) ? _lineStarts : null;
+    _lineStarts = cachedStarts == null
+        ? HighlightRangeResolver.lineStarts(current)
+        : lineStartsWithHint(
+            current,
+            HighlightLineStartsHint(
+              previousStarts: cachedStarts,
+              previousLength: previousLength,
+              prefixLength: prefix,
+              insertLength: currentLength - prefix - suffix,
+              suffixLength: suffix,
+            ),
+          );
+    _lineStartsText = current;
+    _rangesVersion++;
+    _lineRangesCache.clear();
+    if (_ranges.isEmpty) return;
+    if (prefix == shortest && previousLength == currentLength) return;
     final int oldChangeEnd = previousLength - suffix;
     final int delta = currentLength - previousLength;
     final List<HighlightRange> shifted = <HighlightRange>[];
