@@ -80,6 +80,27 @@ class ReEditorSpanBuilder {
   /// 缓存：上一次参与解析的配置指纹
   String _configSignature = '';
 
+  /// 缓存：自定义高亮词条载荷对应的服务实例与修订号
+  ///
+  /// 服务实例可能被整体替换（页面重建），新实例的修订号同样从 0 起算，
+  /// 单看修订号会把上一个实例的载荷当成新词库，因此再记一份实例引用。
+  CustomHighlightService? _customItemsOwner;
+  int _customItemsRevision = -1;
+
+  /// 缓存：自定义高亮词条载荷
+  ///
+  /// 每次输入都要把词条连同颜色一起搬进解析请求；词库不变时没必要逐键重新
+  /// 解析一遍颜色字符串，按服务修订号缓存一份只读载荷复用。
+  List<HighlightComputeItem> _customItems = const <HighlightComputeItem>[];
+
+  /// 缓存：大纲关键词载荷对应的服务实例与修订号
+  OutlineKeywordService? _outlinePayloadOwner;
+  int _outlinePayloadRevision = -1;
+
+  /// 缓存：大纲关键词与配色载荷（仅在按住控制键时构建）
+  List<String> _outlineKeywords = const <String>[];
+  List<Color> _outlineColors = const <Color>[];
+
   /// 行首空白（含首行缩进的全角空格）匹配式
   static final RegExp _leadingWhitespace = RegExp(r'^[\u3000\s]+');
 
@@ -407,34 +428,58 @@ class ReEditorSpanBuilder {
     final SettingsService settings = SettingsService.instance;
     final CustomHighlightService? customService = customHighlightService;
     final bool customEnabled = customService != null && customService.enabled;
-    final List<HighlightComputeItem> customItems = <HighlightComputeItem>[];
+    List<HighlightComputeItem> customItems = const <HighlightComputeItem>[];
     if (customEnabled) {
-      for (final CustomHighlightItem item in customService.items) {
-        customItems.add(HighlightComputeItem(
-          keyword: item.keyword,
-          color: ColorUtils.parseHex(item.colorHex),
-          isRegex: item.isRegex,
-        ));
+      final CustomHighlightService service = customService!;
+      final int customRevision = service.revision;
+      if (!identical(_customItemsOwner, service) ||
+          _customItemsRevision != customRevision) {
+        final List<HighlightComputeItem> items = <HighlightComputeItem>[];
+        for (final CustomHighlightItem item in service.items) {
+          items.add(HighlightComputeItem(
+            keyword: item.keyword,
+            color: ColorUtils.parseHex(item.colorHex),
+            isRegex: item.isRegex,
+          ));
+        }
+        _customItems = List<HighlightComputeItem>.unmodifiable(items);
+        _customItemsOwner = service;
+        _customItemsRevision = customRevision;
       }
+      customItems = _customItems;
     }
 
-    final List<String> outlineKeywords = <String>[];
-    final List<Color> outlineColors = <Color>[];
     final OutlineKeywordService? keywordService = outlineKeywordService;
     final bool outlineActive = ctrlPressed && keywordService != null;
     if (outlineActive) {
-      for (final String keyword in keywordService.keywords) {
-        final OutlineKeywordEntry? entry = keywordService.entryForKeyword(keyword);
-        if (entry == null) continue;
-        for (final OutlineKeyword binding in entry.keywords) {
-          if (binding.keyword == keyword) {
-            outlineKeywords.add(keyword);
-            outlineColors.add(binding.color);
-            break;
+      final OutlineKeywordService service = keywordService!;
+      final int keywordRevision = service.revision;
+      if (!identical(_outlinePayloadOwner, service) ||
+          _outlinePayloadRevision != keywordRevision) {
+        final List<String> keywords = <String>[];
+        final List<Color> colors = <Color>[];
+        for (final String keyword in service.keywords) {
+          final OutlineKeywordEntry? entry = service.entryForKeyword(keyword);
+          if (entry == null) continue;
+          for (final OutlineKeyword binding in entry.keywords) {
+            if (binding.keyword == keyword) {
+              keywords.add(keyword);
+              colors.add(binding.color);
+              break;
+            }
           }
         }
+        _outlineKeywords = List<String>.unmodifiable(keywords);
+        _outlineColors = List<Color>.unmodifiable(colors);
+        _outlinePayloadOwner = service;
+        _outlinePayloadRevision = keywordRevision;
       }
     }
+    // 松开控制键时不做大纲高亮，载荷留空，省掉一次跨 isolate 的词表复制
+    final List<String> outlineKeywords =
+        outlineActive ? _outlineKeywords : const <String>[];
+    final List<Color> outlineColors =
+        outlineActive ? _outlineColors : const <Color>[];
 
     final SensitiveWordState? sensitiveState = sensitiveWord;
     final bool sensitiveEnabled = sensitiveState != null && sensitiveState.highlightEnabled;

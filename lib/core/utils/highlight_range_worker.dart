@@ -163,18 +163,48 @@ class _CompiledRules {
     required this.literalSlots,
     required this.regexes,
     required this.sensitiveMatcher,
+    required this.outlineMatcher,
+    required this.outlineColors,
   });
 
   final KeywordMultiMatcher? literalMatcher;
   final List<int> literalSlots;
   final List<MapEntry<int, RegExp>> regexes;
   final KeywordMultiMatcher? sensitiveMatcher;
+
+  /// 大纲关键词的前缀树
+  ///
+  /// 只在按住控制键时用得上，但建树的成本按关键词总长算，正文每输入一个字
+  /// 都重建一遍不划算，因此随规则指纹一起缓存。
+  final KeywordMultiMatcher? outlineMatcher;
+
+  /// 与 [outlineMatcher] 的关键词下标一一对应的配色
+  final List<Color> outlineColors;
 }
+
+/// 规则缓存最多保留的份数
+const int _rulesCacheLimit = 8;
 
 final Map<String, _CompiledRules> _rulesCache = <String, _CompiledRules>{};
 
+/// 规则缓存键
+///
+/// 配置签名覆盖了各开关与词库修订号，但大纲关键词的配色不进签名；这里把当前
+/// 是否按着控制键、以及大纲配色指纹一并拼进来，避免换了配色仍命中旧缓存。
+String _rulesKeyOf(HighlightComputeRequest request) {
+  final StringBuffer buffer = StringBuffer(request.ctrlPressed ? '1' : '0')
+    ..write('|')
+    ..write(request.signature);
+  for (final Color color in request.outlineColors) {
+    buffer.write('|');
+    buffer.write(color.toARGB32());
+  }
+  return buffer.toString();
+}
+
 _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
-  final _CompiledRules? cached = _rulesCache[request.signature];
+  final String key = _rulesKeyOf(request);
+  final _CompiledRules? cached = _rulesCache[key];
   if (cached != null) return cached;
 
   KeywordMultiMatcher? literalMatcher;
@@ -207,15 +237,44 @@ _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
     if (!matcher.isEmpty) sensitiveMatcher = matcher;
   }
 
+  KeywordMultiMatcher? outlineMatcher;
+  List<Color> outlineColors = const <Color>[];
+  if (request.ctrlPressed && request.outlineKeywords.isNotEmpty) {
+    final Map<String, Color> colorOf = <String, Color>{};
+    for (int i = 0; i < request.outlineKeywords.length; i++) {
+      final String keyword = request.outlineKeywords[i];
+      if (keyword.isEmpty) continue;
+      if (i < request.outlineColors.length) {
+        colorOf[keyword] = request.outlineColors[i];
+      }
+    }
+    if (colorOf.isNotEmpty) {
+      final KeywordMultiMatcher matcher = KeywordMultiMatcher(
+        colorOf.keys.toList(),
+      );
+      if (!matcher.isEmpty) {
+        outlineMatcher = matcher;
+        outlineColors = <Color>[
+          for (final String keyword in matcher.keywords) colorOf[keyword]!,
+        ];
+      }
+    }
+  }
+
   final _CompiledRules compiled = _CompiledRules(
     literalMatcher: literalMatcher,
     literalSlots: literalSlots,
     regexes: regexes,
     sensitiveMatcher: sensitiveMatcher,
+    outlineMatcher: outlineMatcher,
+    outlineColors: outlineColors,
   );
-  // 规则切换不频繁，缓存最多保留八份，超出即整体丢弃，避免长期驻留
-  if (_rulesCache.length >= 8) _rulesCache.clear();
-  _rulesCache[request.signature] = compiled;
+  // 规则切换不频繁，缓存满了淘汰最早写入的一份，不整体清空：刚用完的规则
+  // 下一次输入还要接着用，清空等于每按一次都重建一遍前缀树
+  if (_rulesCache.length >= _rulesCacheLimit) {
+    _rulesCache.remove(_rulesCache.keys.first);
+  }
+  _rulesCache[key] = compiled;
   return compiled;
 }
 
@@ -285,43 +344,42 @@ HighlightComputeResult computeHighlightRanges(
   }
 
   if (request.ctrlPressed) {
-    final List<String> keywords = request.outlineKeywords.toList()
-      ..sort((String a, String b) => b.length.compareTo(a.length));
-    final Map<String, Color> colorOf = <String, Color>{};
-    for (int i = 0; i < request.outlineKeywords.length; i++) {
-      colorOf[request.outlineKeywords[i]] = request.outlineColors[i];
-    }
-    final List<({int start, int end, String keyword})> accepted =
-        <({int start, int end, String keyword})>[];
-    for (final String keyword in keywords) {
-      final Color? color = colorOf[keyword];
-      if (color == null) continue;
-      final List<HighlightRange> matches =
-          HighlightRangeResolver.parseKeywordRanges(
-            text,
-            keyword,
-            color,
-            priority: HighlightRangeResolver.outlineKeywordPriority,
-          );
-      for (final HighlightRange match in matches) {
-        // 与已接受的关键词区间重叠时跳过，保证长词优先且区间互不重叠
-        bool overlapped = false;
-        for (final ({int start, int end, String keyword}) segment in accepted) {
-          if (match.start < segment.end && match.end > segment.start) {
-            overlapped = true;
-            break;
-          }
+    final _CompiledRules rules = _compiledRulesOf(request);
+    final KeywordMultiMatcher? matcher = rules.outlineMatcher;
+    if (matcher != null) {
+      // 单遍扫描拿到全部命中，再按长度从长到短裁决占位：长词优先、区间互不
+      // 重叠，结果与原先「每个关键词各扫一遍全文」一致，但省掉逐词全文扫描
+      final List<KeywordHit> hits = List<KeywordHit>.of(
+        matcher.findMatches(text),
+      );
+      hits.sort((KeywordHit a, KeywordHit b) {
+        final int byLength = (b.end - b.start).compareTo(a.end - a.start);
+        if (byLength != 0) return byLength;
+        return a.start.compareTo(b.start);
+      });
+      final List<Color> colors = rules.outlineColors;
+      // keywords 的 getter 每次调用都会新建一层只读包装，循环外取一次
+      final List<String> keywords = matcher.keywords;
+      Uint8List? occupied;
+      for (final KeywordHit hit in hits) {
+        occupied ??= Uint8List(text.length);
+        int cursor = hit.start;
+        while (cursor < hit.end && occupied[cursor] == 0) {
+          cursor++;
         }
-        if (overlapped) continue;
-        accepted.add((start: match.start, end: match.end, keyword: keyword));
-        outlineStarts.add(match.start);
-        outlineEnds.add(match.end);
-        outlineKeywords.add(keyword);
+        // 与已接受的更长关键词重叠，整段丢弃，避免两层着色在边界处叠加
+        if (cursor < hit.end) continue;
+        for (int i = hit.start; i < hit.end; i++) {
+          occupied[i] = 1;
+        }
+        outlineStarts.add(hit.start);
+        outlineEnds.add(hit.end);
+        outlineKeywords.add(keywords[hit.pattern]);
         ranges.add(
           HighlightRange(
-            match.start,
-            match.end,
-            color,
+            hit.start,
+            hit.end,
+            colors[hit.pattern],
             HighlightRangeResolver.outlineKeywordPriority,
             fontWeight: FontWeight.w500,
           ),
