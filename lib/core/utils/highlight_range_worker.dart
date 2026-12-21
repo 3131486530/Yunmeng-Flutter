@@ -158,6 +158,26 @@ class HighlightTextPatch {
 /// 只处理一个请求，主 isolate 的同步降级路径同样是单飞调用，不会跨帧残留。
 final List<int> _hitScratch = <int>[];
 
+/// 自定义词条分桶的复用缓冲
+///
+/// 正文每输入一个字都要按词条数铺一层桶，桶在第一次命中时才建；缓冲区留下复用，
+/// 只把本次用到的前 items.length 项清空，省掉每帧一次定长表分配。同样只在
+/// worker 单飞与主 isolate 同步降级这条单飞路径上使用。
+final List<List<HighlightRange>?> _perItemScratch = <List<HighlightRange>?>[];
+
+/// 大纲命中排序键的复用缓冲
+///
+/// 排序键按命中数铺一层，正文改一个字就重来一遍；复用后只调整长度，不再每帧
+/// 分配一块新表。排序只作用于前 hitCount 项。
+final List<int> _outlineHitOrder = <int>[];
+
+/// 大纲已接受区间的复用缓冲
+///
+/// 与 [_outlineHitOrder] 一样按命中数铺容量，本次解析只读写前 acceptedCount 项，
+/// 旧内容不会被读到。
+final List<int> _outlineAcceptedStarts = <int>[];
+final List<int> _outlineAcceptedEnds = <int>[];
+
 /// 已编译的规则缓存
 ///
 /// 正文每输入一个字都会重新解析，但词库通常不变；把前缀树与正则的编译结果
@@ -470,8 +490,14 @@ HighlightComputeResult computeHighlightRanges(
     final List<HighlightComputeItem> items = request.customItems;
     // 按词条下标分桶，桶在第一次命中时才建：词条几十条而正文里只命中少数几条
     // 时，不必为每个词条都先建一个空列表
-    final List<List<HighlightRange>?> perItem =
-        List<List<HighlightRange>?>.filled(items.length, null);
+    final List<List<HighlightRange>?> perItem = _perItemScratch;
+    final int itemCount = items.length;
+    if (perItem.length != itemCount) {
+      perItem.length = itemCount;
+    }
+    for (int i = 0; i < itemCount; i++) {
+      perItem[i] = null;
+    }
 
     for (final MapEntry<int, RegExp> entry in compiled.regexes) {
       perItem[entry.key] = HighlightRangeResolver.parseRegexRanges(
@@ -521,8 +547,12 @@ HighlightComputeResult computeHighlightRanges(
       // 排序键打包成单个整数：先按长度降序、长度相同按起点升序，再拿原始下标做
       // 末位打破平手，比较器里只剩一次整数比较，不必每比一次都进闭包取字段
       final int hitBase = text.length + 1;
-      // 预分配后直接按下标写值，不再经 generate 的闭包逐条回调
-      final List<int> hitOrder = List<int>.filled(hitCount, 0);
+      // 预分配后直接按下标写值，不再经 generate 的闭包逐条回调；表体复用，
+      // 本次只重写前 hitCount 项
+      final List<int> hitOrder = _outlineHitOrder;
+      if (hitOrder.length != hitCount) {
+        hitOrder.length = hitCount;
+      }
       for (int i = 0; i < hitCount; i++) {
         final int offset = i * 3;
         final int weight = hitBase - (hits[offset + 1] - hits[offset]);
@@ -535,15 +565,25 @@ HighlightComputeResult computeHighlightRanges(
       // 已接受区间按起点升序维护：原先用一块覆盖命中跨度的位图记占位，命中分散
       // 在全章时这块字节数组会跟着正文一起变长，每帧都要分配并清零；改成有序
       // 区间加二分探邻后，占用只跟已接受条数有关
-      final List<int> acceptedStarts = <int>[];
-      final List<int> acceptedEnds = <int>[];
+      // 容量按命中数一次铺好，配合手写后移：原先用 growable 列表逐条 insert，
+      // 每接受一条都要右移一段并为扩容再搬一遍，命中分散在全章时会退化成平方
+      // 级搬移；定长缓冲把这两笔开销都省掉，缓冲本身还能跨帧复用
+      final List<int> acceptedStarts = _outlineAcceptedStarts;
+      final List<int> acceptedEnds = _outlineAcceptedEnds;
+      if (acceptedStarts.length < hitCount) {
+        acceptedStarts.length = hitCount;
+      }
+      if (acceptedEnds.length < hitCount) {
+        acceptedEnds.length = hitCount;
+      }
+      int acceptedCount = 0;
       for (int hi = 0; hi < hitCount; hi++) {
         final int offset = (hitOrder[hi] % hitCount) * 3;
         final int hitStart = hits[offset];
         final int hitEnd = hits[offset + 1];
         // 二分找第一个「起点不早于本段终点」的已接受区间，只需再看它前一个
         int low = 0;
-        int high = acceptedStarts.length;
+        int high = acceptedCount;
         while (low < high) {
           final int mid = (low + high) >> 1;
           if (acceptedStarts[mid] < hitEnd) {
@@ -554,8 +594,13 @@ HighlightComputeResult computeHighlightRanges(
         }
         // 与已接受的更长关键词重叠，整段丢弃，避免两层着色在边界处叠加
         if (low > 0 && acceptedEnds[low - 1] > hitStart) continue;
-        acceptedStarts.insert(low, hitStart);
-        acceptedEnds.insert(low, hitEnd);
+        for (int s = acceptedCount; s > low; s--) {
+          acceptedStarts[s] = acceptedStarts[s - 1];
+          acceptedEnds[s] = acceptedEnds[s - 1];
+        }
+        acceptedStarts[low] = hitStart;
+        acceptedEnds[low] = hitEnd;
+        acceptedCount++;
         outlineStarts.add(hitStart);
         outlineEnds.add(hitEnd);
         outlineKeywords.add(keywords[hits[offset + 2]]);
