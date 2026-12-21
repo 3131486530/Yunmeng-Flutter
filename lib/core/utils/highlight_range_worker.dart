@@ -93,6 +93,14 @@ class HighlightComputeRequest {
         sensitiveColor: sensitiveColor,
         sensitiveWords: sensitiveWords,
       );
+
+  /// 影响解析结果的输入指纹（正文之外的部分）
+  ///
+  /// [signature] 里已有各开关与各词库的修订号，主题色与大纲关键词配色不在其中，
+  /// 这里补上；正文另用同一字符串实例判断。两者都一致时可以直接复用上次结果。
+  String get runKey =>
+      '$signature|${dialogueColor.toARGB32()}|'
+      '${outlineColors.map((Color color) => color.toARGB32()).join(",")}';
 }
 
 /// 一次全文高亮解析的输出
@@ -456,18 +464,22 @@ List<HighlightRange> _unpackRanges(TransferableTypedData data) {
 }
 
 /// 偏移数组同样走定长整数数组，避免装箱整数列表
-Int32List _packInts(List<int> values) {
-  final Int32List packed = Int32List(values.length);
-  for (int i = 0; i < values.length; i++) {
-    packed[i] = values[i];
-  }
-  return packed;
-}
+///
+/// 用 [Int32List.fromList] 一条内建路径完成，长章节每行一个行首偏移，手写循环
+/// 在几万个元素上白白多跑一遍下标检查。
+Int32List _packInts(List<int> values) => Int32List.fromList(values);
 
 List<int> _unpackInts(Object? payload) {
   if (payload is Int32List) return payload;
   if (payload is List) return List<int>.from(payload);
   throw StateError('高亮解析结果缺少偏移数组');
+}
+
+/// 大纲关键词随结果回传；泛型类型跨 isolate 保留，能直接复用就不必再拷一遍
+List<String> _unpackStrings(Object? payload) {
+  if (payload is List<String>) return payload;
+  if (payload is List) return List<String>.from(payload);
+  throw StateError('高亮解析结果缺少大纲关键词');
 }
 
 /// worker 报正文镜像版本对不上
@@ -479,9 +491,13 @@ class _TextMirrorMismatch implements Exception {
 }
 
 /// 两段正文的公共前缀长度，按 UTF-16 码元比较，不做逐字解码
-int _commonPrefixLength(String previous, String next) {
-  final int limit =
+///
+/// [maxScan] 是扫描上限：扫到这个数就直接返回，调用方据此判断改动点离端点太远，
+/// 改为全量重发，免得为了算一个精确的差分点在主线程上把整章比一遍。
+int _commonPrefixLength(String previous, String next, int maxScan) {
+  final int shorter =
       previous.length < next.length ? previous.length : next.length;
+  final int limit = shorter < maxScan ? shorter : maxScan;
   int index = 0;
   while (index < limit &&
       previous.codeUnitAt(index) == next.codeUnitAt(index)) {
@@ -492,10 +508,16 @@ int _commonPrefixLength(String previous, String next) {
 
 /// 公共后缀长度；从 [prefix] 之后开始算，不与前缀重叠，否则全文删光时会拼出
 /// 重复片段，高亮区间整体错位
-int _commonSuffixLength(String previous, String next, int prefix) {
+int _commonSuffixLength(
+  String previous,
+  String next,
+  int prefix,
+  int maxScan,
+) {
   final int shorter =
       previous.length < next.length ? previous.length : next.length;
-  final int limit = shorter - prefix;
+  int limit = shorter - prefix;
+  if (limit > maxScan) limit = maxScan;
   int index = 0;
   while (index < limit &&
       previous.codeUnitAt(previous.length - 1 - index) ==
@@ -619,8 +641,20 @@ class HighlightRangeExecutor {
   int _nextTextRev = 0;
 
   /// 后台 isolate 确实不可用（spawn 失败，或连续多次计算异常）时置位，
-  /// 之后一直走同步解析，避免每敲一个字都去重试一次启动
+  /// 置位期间走同步解析；冷却期过后会放一次探活，能起来就恢复后台解析
   bool _unavailable = false;
+
+  /// 判定不可用的时间，用来算探活冷却
+  DateTime? _unavailableAt;
+
+  /// 上一次成功解析的输入指纹、正文与结果
+  ///
+  /// 样式重算、词库修订号或配色变化时会拿同一份正文再问一次，正文没变就没必要
+  /// 再跨一趟 isolate 把整章重新解析；正文按同一字符串实例判断，宁可少命中
+  /// 也不拿不同实例去猜内容相同。
+  String? _lastRunKey;
+  String? _lastText;
+  HighlightComputeResult? _lastResult;
 
   /// 连续计算异常次数；成功一次即清零，避免偶发失败累积成永久降级
   int _consecutiveFailures = 0;
@@ -662,6 +696,20 @@ class HighlightRangeExecutor {
   /// 退出通知的标记值，用来与错误通知（[错误, 堆栈] 两元列表）区分
   static const String _exitSignal = 'highlight-worker-exit';
 
+  /// 判定不可用之后隔多久允许再探一次
+  ///
+  /// 一次 spawn 失败或连续几次计算异常就永久退回主线程的代价更大：长章节每次
+  /// 输入都要在主 isolate 上全文解析一遍，而探活失败只是多起一个 isolate 失败。
+  static const Duration _retryUnavailableAfter = Duration(minutes: 2);
+
+  /// 主线程算正文差分时前后缀各自的码元扫描上限
+  ///
+  /// 常写章节几万字，逐码元比对的开销可忽略；真出现几十万字的超长正文又恰好在
+  /// 正中间改动时，扫完整章要几十万次比较，全部压在主线程输入路径上。触到上限
+  /// 就直接按全量重发：这条路径只在超长文远离端点处编辑时才走到，退化成传输量
+  /// 大一点，好过让主线程陪着扫完整章。
+  static const int _maxMirrorScan = 131072;
+
   /// 按正文长度分桶记录的实测耗时（同桶内三次滑动平均），超时按它留余量
   ///
   /// 只留一个全局值的话，几十万字的章节会把短文本的超时一起抬到上限，
@@ -685,12 +733,14 @@ class HighlightRangeExecutor {
   /// 首次长正文输入时才去 spawn，那一次必然赶不上，只能先用主线程同步解析
   /// 一遍；启动空闲期先把 isolate 建好就没有这段空窗。
   Future<void> warmUp() async {
-    if (_unavailable || _sendPort != null) return;
+    if (_sendPort != null) return;
+    _recoverFromUnavailable();
+    if (_unavailable) return;
     try {
       await _ensureStarted();
     } catch (_) {
       // 起不来就当后台解析不可用，后面的请求直接走主线程
-      if (_startFailed) _unavailable = true;
+      if (_startFailed) _markUnavailable();
     }
   }
 
@@ -698,6 +748,15 @@ class HighlightRangeExecutor {
   Future<HighlightComputeResult> compute(
     HighlightComputeRequest request,
   ) async {
+    // 同一份正文、同一套规则又问一次（样式重算、配色或词库修订号变化后重建）
+    // 时直接复用上次结果，省掉一整轮跨 isolate 的全文重解析
+    final HighlightComputeResult? cached = _lastResult;
+    if (cached != null &&
+        identical(_lastText, request.text) &&
+        _lastRunKey == request.runKey) {
+      return cached;
+    }
+    _recoverFromUnavailable();
     if (_unavailable) return computeHighlightRanges(request);
     // 单次超时只是这一次慢，不能据此把整个会话的高亮永久退回主 isolate——
     // 长章节每次输入都在主线程解析全文，正是后台解析要避免的卡顿。
@@ -707,7 +766,7 @@ class HighlightRangeExecutor {
     } catch (_) {
       // 只有 spawn 真失败才算 worker 用不了；并发启动时等到的「未就绪」只是
       // 这一轮没赶上，下一次会重新起，不能据此把整个会话的高亮退回主线程
-      if (_startFailed) _unavailable = true;
+      if (_startFailed) _markUnavailable();
       return computeHighlightRanges(request);
     }
     final int seq = ++_seq;
@@ -722,10 +781,17 @@ class HighlightRangeExecutor {
       final int textRev = ++_nextTextRev;
       final Object? textPayload;
       final HighlightComputeRequest outgoing;
-      if (_mirrorValid) {
-        final int prefix = _commonPrefixLength(_mirrorText, request.text);
-        final int suffix =
-            _commonSuffixLength(_mirrorText, request.text, prefix);
+      // 差分只扫到上限为止：改动点离两端都很远时，扫完整章换来的那点传输节省
+      // 抵不过主线程的扫描开销，直接按全量发更划算
+      final int prefix = _mirrorValid
+          ? _commonPrefixLength(_mirrorText, request.text, _maxMirrorScan)
+          : 0;
+      final int suffix = _mirrorValid
+          ? _commonSuffixLength(_mirrorText, request.text, prefix, _maxMirrorScan)
+          : 0;
+      final bool scanExceeded =
+          prefix >= _maxMirrorScan || suffix >= _maxMirrorScan;
+      if (_mirrorValid && !scanExceeded) {
         textPayload = HighlightTextPatch(
           baseRev: _mirrorRev,
           newRev: textRev,
@@ -754,6 +820,10 @@ class HighlightRangeExecutor {
       _consecutiveTimeouts = 0;
       stopwatch.stop();
       _rememberCost(request.text.length, stopwatch.elapsed);
+      // 记下这次输入与结果，下一次同样的输入直接复用它
+      _lastRunKey = request.runKey;
+      _lastText = request.text;
+      _lastResult = result;
       return result;
     } on TimeoutException {
       // 超时时后台任务还在跑、占着 worker，连续几次说明它卡住了，杀掉重起
@@ -769,13 +839,41 @@ class HighlightRangeExecutor {
       if (error is! _TextMirrorMismatch) {
         _consecutiveFailures++;
         if (_consecutiveFailures >= _maxConsecutiveFailures) {
-          _unavailable = true;
+          _markUnavailable();
         }
       }
       return computeHighlightRanges(request);
     } finally {
       _pending.remove(seq);
     }
+  }
+
+  /// 后台解析判定不可用：记下时间，冷却期满后允许再探一次
+  ///
+  /// 时间只在首次置位时记录，重复置位不刷新，否则每次都把探活往后推，一旦降级
+  /// 就再也回不到后台解析。
+  void _markUnavailable() {
+    _unavailable = true;
+    _unavailableAt ??= DateTime.now();
+  }
+
+  /// 冷却期满就放一次探活：worker 能起来就恢复后台解析
+  ///
+  /// 永久退回主线程的代价是长章节每次输入都在主 isolate 上全文解析，比偶尔试
+  /// 一次启动失败贵得多；探活失败会重新置位并重新计时，不会连着猛试。
+  void _recoverFromUnavailable() {
+    if (!_unavailable) return;
+    final DateTime? at = _unavailableAt;
+    if (at != null && DateTime.now().difference(at) < _retryUnavailableAfter) {
+      return;
+    }
+    _unavailable = false;
+    _unavailableAt = null;
+    _consecutiveFailures = 0;
+    _consecutiveTimeouts = 0;
+    _restarts = 0;
+    _restartAt = null;
+    _startFailed = false;
   }
 
   /// 正文字数落在哪个耗时桶
@@ -920,8 +1018,8 @@ class HighlightRangeExecutor {
     if (last == null || now.difference(last) > _restartWindow) _restarts = 0;
     _restartAt = now;
     _restarts++;
-    // 一直崩就一直起会白白烧 CPU，超过上限就永久退回同步解析
-    if (_restarts > _maxRestarts) _unavailable = true;
+    // 一直崩就一直起会白白烧 CPU，超过上限就退到同步解析，冷却期满再探活
+    if (_restarts > _maxRestarts) _markUnavailable();
   }
 
   /// 断开生命周期通知；主动收 worker 时用
@@ -997,7 +1095,7 @@ class HighlightRangeExecutor {
           lineStarts: _unpackInts(message[2]),
           outlineStarts: _unpackInts(message[3]),
           outlineEnds: _unpackInts(message[4]),
-          outlineKeywords: List<String>.from(message[5] as List),
+          outlineKeywords: _unpackStrings(message[5]),
         ),
       );
     } catch (_) {
@@ -1028,6 +1126,12 @@ class HighlightRangeExecutor {
     _restarts = 0;
     _restartAt = null;
     _startFailed = false;
+    _unavailable = false;
+    _unavailableAt = null;
+    // 上一次结果里握着整章范围列表与正文引用，释放时一并放掉
+    _lastRunKey = null;
+    _lastText = null;
+    _lastResult = null;
     _costByBucket.clear();
     _failPending(StateError('高亮 worker 已释放'));
   }
