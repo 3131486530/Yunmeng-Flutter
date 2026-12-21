@@ -84,6 +84,31 @@ class HighlightRangeResolver {
   /// 比比较器排序更费，超过这个长度就退回比较器排序。
   static const int _sensitiveBucketLimit = 1024;
 
+  /// mergeRanges 复用的起点排序表
+  ///
+  /// worker 内一次只解析一个请求，主 isolate 的同步降级路径同样是单飞调用，
+  /// 因此这几张表可以跨帧复用；正文每输入一个字都要走一次范围合并，省掉每帧
+  /// 六七个定长列表的分配与清零。
+  static final List<int> _mergeByStart = <int>[];
+
+  /// mergeRanges 复用的终点排序表
+  static final List<int> _mergeByEnd = <int>[];
+
+  /// mergeRanges 复用的边界点表
+  static final List<int> _mergePoints = <int>[];
+
+  /// mergeRanges 复用的活动标记表（等于本帧标记即表示在活动集合里）
+  static final List<int> _mergeActiveStamp = <int>[];
+
+  /// mergeRanges 复用的活动表位置表
+  static final List<int> _mergeActiveSlot = <int>[];
+
+  /// mergeRanges 复用的活动集合
+  static final List<int> _mergeActiveList = <int>[];
+
+  /// mergeRanges 的帧标记：只加不清，省掉每帧对活动标记表的一次清零
+  static int _mergeStamp = 0;
+
   /// 对话高亮优先级（最低）
   static const int dialoguePriority = 0;
 
@@ -396,7 +421,6 @@ class HighlightRangeResolver {
 
   /// 合并带颜色的范围，处理重叠区域（高优先级覆盖低优先级）
   ///
-  ///
   /// 使用扫描线算法：按所有边界点把文本切成不重叠的小段，每段取覆盖它的
   /// 最高优先级范围。活动集合随边界点逐步进出，避免原先「每个小段都遍历
   /// 全部范围」的 O(区间数²) 开销——正文高亮命中密集时这是输入卡顿的来源。
@@ -407,25 +431,47 @@ class HighlightRangeResolver {
     if (input.length == 1) return <HighlightRange>[input.first];
 
     final int count = input.length;
-    // 排序键打包成单个整数：value * base + index 的数值序等价于「先比 value、
-    // 相同再比下标」，但比较器里只剩一次整数比较，不必每次比较都进闭包取字段
-    final int base = count + 1;
-    final List<int> byStart = List<int>.generate(
-      count,
-      (int i) => input[i].start * base + i,
-      growable: false,
-    )..sort();
-    final List<int> byEnd = List<int>.generate(
-      count,
-      (int i) => input[i].end * base + i,
-      growable: false,
-    )..sort();
+    // 排序键打包成单个整数：起点左移、下标填进低位，数值序等价于「先比起点、
+    // 相同再比下标」，比较器里只剩一次整数比较，不必每次比较都进闭包取字段。
+    // 左移位数取下标所需位宽，配套掩码解包，比原先的乘 base 加取模各便宜一截
+    final int shift = count.bitLength;
+    final int mask = (1 << shift) - 1;
+    final List<int> byStart = _mergeByStart;
+    final List<int> byEnd = _mergeByEnd;
+    if (byStart.length != count) byStart.length = count;
+    if (byEnd.length != count) byEnd.length = count;
+    for (int i = 0; i < count; i++) {
+      final HighlightRange range = input[i];
+      byStart[i] = (range.start << shift) | i;
+      byEnd[i] = (range.end << shift) | i;
+    }
+    byStart.sort();
+
+    // 两两不重叠时扫描线退化成「按起点排序后逐条输出」：正文里大多数帧只有
+    // 零星几处高亮、彼此不交叠，这条快路径省掉终点排序、边界归并、活动集合
+    // 维护与逐段裁决；零长范围在扫描线里从不参与裁决，判定时一并跳过
+    int reach = -1;
+    bool disjoint = true;
+    for (int i = 0; i < count; i++) {
+      final HighlightRange range = input[byStart[i] & mask];
+      // 零长范围在扫描线里要等下一段才失效，会盖住紧邻的后一段，快路径照搬
+      // 不了这种时序，遇到就整帧退回扫描线
+      if (range.start >= range.end || reach > range.start) {
+        disjoint = false;
+        break;
+      }
+      reach = range.end;
+    }
+    if (disjoint) return _mergeDisjoint(input, byStart, mask, count);
+
+    byEnd.sort();
 
     // 边界点由两串本就排好序的起点、终点归并去重得到：原先要把 2n 个偏移量
-    // 摊平再整体排序，等于多排了一倍的元素
-    // 最多 2n 个边界点，按上限定长分配，不让 growable 列表边加边扩容复制
-    final List<int> pointBuffer =
-        List<int>.filled(count * 2, 0, growable: false);
+    // 摊平再整体排序，等于多排了一倍的元素。边界点直接写进复用表，不再为了
+    // 裁掉尾巴整段拷一份新列表
+    final List<int> pointBuffer = _mergePoints;
+    final int pointLimit = count * 2;
+    if (pointBuffer.length < pointLimit) pointBuffer.length = pointLimit;
     int pointCount = 0;
     int leftCursor = 0;
     int rightCursor = 0;
@@ -433,14 +479,14 @@ class HighlightRangeResolver {
     while (leftCursor < count || rightCursor < count) {
       int value;
       if (rightCursor >= count) {
-        value = input[byStart[leftCursor] % base].start;
+        value = byStart[leftCursor] >> shift;
         leftCursor++;
       } else if (leftCursor >= count) {
-        value = input[byEnd[rightCursor] % base].end;
+        value = byEnd[rightCursor] >> shift;
         rightCursor++;
       } else {
-        final int fromStart = input[byStart[leftCursor] % base].start;
-        final int fromEnd = input[byEnd[rightCursor] % base].end;
+        final int fromStart = byStart[leftCursor] >> shift;
+        final int fromEnd = byEnd[rightCursor] >> shift;
         if (fromStart < fromEnd) {
           value = fromStart;
           leftCursor++;
@@ -458,29 +504,30 @@ class HighlightRangeResolver {
         lastPoint = value;
       }
     }
-    // 实际去重后不足 2n 个时裁掉尾巴，后面按 points 的长度遍历
-    final List<int> points = pointCount == pointBuffer.length
-        ? pointBuffer
-        : pointBuffer.sublist(0, pointCount);
 
-    final List<bool> active = List<bool>.filled(count, false);
-    final List<int> activeList = <int>[];
-    // 活动区间在活动表里的位置：失效时靠它直接换位移除，不必线性查找
-    final List<int> activeSlot = List<int>.filled(count, -1);
+    // 活动集合用帧标记代替布尔表：标记每次调用只加一、不清零，原先每帧要给整张
+    // 活动表填一遍 false，范围越多越费
+    final int stamp = ++_mergeStamp;
+    final List<int> activeStamp = _mergeActiveStamp;
+    if (activeStamp.length < count) activeStamp.length = count;
+    final List<int> activeSlot = _mergeActiveSlot;
+    if (activeSlot.length < count) activeSlot.length = count;
+    final List<int> activeList = _mergeActiveList..clear();
     int startCursor = 0;
     int endCursor = 0;
 
-    final List<HighlightRange> result = [];
-    for (int i = 0; i < points.length - 1; i++) {
-      final int segStart = points[i];
-      final int segEnd = points[i + 1];
+    final List<HighlightRange> result = <HighlightRange>[];
+    HighlightRange? last;
+    for (int i = 0; i < pointCount - 1; i++) {
+      final int segStart = pointBuffer[i];
+      final int segEnd = pointBuffer[i + 1];
       if (segStart >= segEnd) continue;
 
       // 覆盖本段需要 range.start <= segStart 且 range.end >= segEnd
-      while (endCursor < count && input[byEnd[endCursor] % base].end < segEnd) {
-        final int index = byEnd[endCursor++] % base;
-        if (active[index]) {
-          active[index] = false;
+      while (endCursor < count && (byEnd[endCursor] >> shift) < segEnd) {
+        final int index = byEnd[endCursor++] & mask;
+        if (activeStamp[index] == stamp) {
+          activeStamp[index] = 0;
           // 位置表加末尾交换移除：原先 List.remove 要线性找再整体前移，重叠密集
           // 时每次失效都要扫一遍活动表；裁决只认「优先级最高、同级下标最小」这
           // 一全序最优解，与活动表内顺序无关，交换元素不改变结果
@@ -493,10 +540,10 @@ class HighlightRangeResolver {
         }
       }
       while (startCursor < count &&
-          input[byStart[startCursor] % base].start <= segStart) {
-        final int index = byStart[startCursor++] % base;
-        if (!active[index]) {
-          active[index] = true;
+          (byStart[startCursor] >> shift) <= segStart) {
+        final int index = byStart[startCursor++] & mask;
+        if (activeStamp[index] != stamp) {
+          activeStamp[index] = stamp;
           activeSlot[index] = activeList.length;
           activeList.add(index);
         }
@@ -504,38 +551,84 @@ class HighlightRangeResolver {
       if (activeList.isEmpty) continue;
 
       // 同优先级时保留原始顺序在前的范围，与逐条遍历的实现保持一致
+      // 顺带把当前最优的优先级留在局部变量里，内层循环少读一次列表
       int best = activeList.first;
+      int bestPriority = input[best].priority;
       for (int j = 1; j < activeList.length; j++) {
         final int candidate = activeList[j];
         final int candidatePriority = input[candidate].priority;
-        final int bestPriority = input[best].priority;
         if (candidatePriority > bestPriority ||
             (candidatePriority == bestPriority && candidate < best)) {
           best = candidate;
+          bestPriority = candidatePriority;
         }
       }
 
       final HighlightRange bestRange = input[best];
-      if (result.isNotEmpty &&
-          result.last.color == bestRange.color &&
-          result.last.background == bestRange.background &&
-          result.last.fontWeight == bestRange.fontWeight &&
-          result.last.decoration == bestRange.decoration &&
-          result.last.decorationColor == bestRange.decorationColor &&
-          result.last.end == segStart) {
-        result[result.length - 1] = HighlightRange(result.last.start, segEnd,
-            bestRange.color, bestRange.priority,
+      if (last != null &&
+          last.color == bestRange.color &&
+          last.background == bestRange.background &&
+          last.fontWeight == bestRange.fontWeight &&
+          last.decoration == bestRange.decoration &&
+          last.decorationColor == bestRange.decorationColor &&
+          last.end == segStart) {
+        last = HighlightRange(last.start, segEnd, bestRange.color,
+            bestRange.priority,
             background: bestRange.background,
             fontWeight: bestRange.fontWeight,
             decoration: bestRange.decoration,
             decorationColor: bestRange.decorationColor);
+        result[result.length - 1] = last;
       } else {
-        result.add(HighlightRange(segStart, segEnd, bestRange.color, bestRange.priority,
+        last = HighlightRange(segStart, segEnd, bestRange.color,
+            bestRange.priority,
             background: bestRange.background,
             fontWeight: bestRange.fontWeight,
             decoration: bestRange.decoration,
-            decorationColor: bestRange.decorationColor));
+            decorationColor: bestRange.decorationColor);
+        result.add(last);
       }
+    }
+    return result;
+  }
+
+  /// 把两两不重叠的范围按起点顺序输出，相接且样式相同的相邻段合并
+  ///
+  /// 无重叠时每个小段只会被一个范围覆盖，扫描线的边界归并与逐段裁决都退化成
+  /// 恒等，直接按起点顺序产出即可，结果与扫描线逐项一致。
+  static List<HighlightRange> _mergeDisjoint(
+    List<HighlightRange> input,
+    List<int> byStart,
+    int mask,
+    int count,
+  ) {
+    final List<HighlightRange> result = <HighlightRange>[];
+    HighlightRange? last;
+    for (int i = 0; i < count; i++) {
+      final HighlightRange range = input[byStart[i] & mask];
+      if (range.start >= range.end) continue;
+      if (last != null &&
+          last.color == range.color &&
+          last.background == range.background &&
+          last.fontWeight == range.fontWeight &&
+          last.decoration == range.decoration &&
+          last.decorationColor == range.decorationColor &&
+          last.end == range.start) {
+        last = HighlightRange(last.start, range.end, range.color,
+            range.priority,
+            background: range.background,
+            fontWeight: range.fontWeight,
+            decoration: range.decoration,
+            decorationColor: range.decorationColor);
+        result[result.length - 1] = last;
+        continue;
+      }
+      last = HighlightRange(range.start, range.end, range.color, range.priority,
+          background: range.background,
+          fontWeight: range.fontWeight,
+          decoration: range.decoration,
+          decorationColor: range.decorationColor);
+      result.add(last);
     }
     return result;
   }
