@@ -108,6 +108,13 @@ class ReEditorSpanBuilder {
   List<String> _sensitiveWordsCache = const <String>[];
   int _sensitiveWordsRevision = -1;
 
+  /// 缓存：敏感词自定义色（按十六进制串缓存解析结果）
+  ///
+  /// 用户多半整章都不改标红色，逐键把同一个十六进制串重新解析一遍没有意义；
+  /// 只在串变化时重解析，顺带让请求里的颜色保持同一个实例。
+  String _sensitiveColorHex = '';
+  Color _sensitiveColorCache = const Color(0xFFCF1818);
+
   /// 行首空白（含首行缩进的全角空格）匹配式
   static final RegExp _leadingWhitespace = RegExp(r'^[\u3000\s]+');
 
@@ -574,9 +581,16 @@ class ReEditorSpanBuilder {
         _sensitiveWordsRevision = activeSensitiveState.revision;
       }
       sensitiveWords = _sensitiveWordsCache;
-      // 颜色优先取用户自定义值，未设置时用默认标红
+      // 颜色优先取用户自定义值，未设置时用默认标红；十六进制串没变就复用上次
+      // 解析出来的颜色，省掉逐键重新解析一遍字符串
       final String customHex = activeSensitiveState.colorHex;
-      if (customHex.isNotEmpty) sensitiveColor = ColorUtils.parseHex(customHex);
+      if (customHex.isNotEmpty) {
+        if (customHex != _sensitiveColorHex) {
+          _sensitiveColorCache = ColorUtils.parseHex(customHex);
+          _sensitiveColorHex = customHex;
+        }
+        sensitiveColor = _sensitiveColorCache;
+      }
     }
 
     return HighlightComputeRequest(

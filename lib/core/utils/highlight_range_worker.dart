@@ -43,6 +43,7 @@ class HighlightComputeRequest {
     required this.sensitiveEnabled,
     required this.sensitiveColor,
     required this.sensitiveWords,
+    this.payloadOmitted = false,
   });
 
   /// 规则指纹：词库或开关变化时才会变化，用于缓存已编译的匹配器
@@ -73,25 +74,64 @@ class HighlightComputeRequest {
   /// 敏感词表（已统一转小写）
   final List<String> sensitiveWords;
 
-  /// 复制一份只把正文清空的请求
+  /// 规则载荷是否已被省略、需由 worker 用自己缓存的那一份补齐
+  ///
+  /// 词表、大纲词与配色、自定义词条都属于「整章不变、连续输入时每帧相同」的载
+  /// 荷，每帧随请求重发一遍等于把上千条词条跨 isolate 深拷一次；改由这个标志
+  /// 表示「与上次发出的一致」，worker 命中自身缓存就地补齐，不必再搬一遍。
+  final bool payloadOmitted;
+
+  /// 复制一份按需清掉正文、清掉规则载荷的请求
   ///
   /// 正文改走增量后不必再随请求带一份整章全文，否则主 isolate 每次输入都要把
-  /// 几十万字拷一遍，增量就白做了；规则字段与 [signature] 原样保留，worker 侧
-  /// 编译缓存照旧命中。
-  HighlightComputeRequest get withoutText => HighlightComputeRequest(
+  /// 几十万字拷一遍，增量就白做了；[omitPayload] 清掉的是四份词表类载荷，置位
+  /// 后 worker 必须用自己缓存的同一份补齐。开关、配色与 [signature] 原样保留，
+  /// worker 侧编译缓存照旧命中。
+  HighlightComputeRequest strip({
+    required bool omitText,
+    required bool omitPayload,
+  }) =>
+      HighlightComputeRequest(
         signature: signature,
-        text: '',
+        text: omitText ? '' : text,
         dialogueEnabled: dialogueEnabled,
         dialogueColor: dialogueColor,
         highlightBold: highlightBold,
         ctrlPressed: ctrlPressed,
-        outlineKeywords: outlineKeywords,
-        outlineColors: outlineColors,
+        outlineKeywords: omitPayload ? const <String>[] : outlineKeywords,
+        outlineColors: omitPayload ? const <Color>[] : outlineColors,
         customEnabled: customEnabled,
-        customItems: customItems,
+        customItems:
+            omitPayload ? const <HighlightComputeItem>[] : customItems,
         sensitiveEnabled: sensitiveEnabled,
         sensitiveColor: sensitiveColor,
-        sensitiveWords: sensitiveWords,
+        sensitiveWords: omitPayload ? const <String>[] : sensitiveWords,
+        payloadOmitted: omitPayload,
+      );
+
+  /// 复制一份只把正文清空的请求
+  HighlightComputeRequest get withoutText =>
+      strip(omitText: true, omitPayload: false);
+
+  /// 用 [source] 的规则载荷补齐本请求
+  ///
+  /// 单值字段（开关、对话色、敏感词色）一律取本帧的值，只有四份词表取自缓存：
+  /// 正是 [strip] 省掉的那部分，且调用方在省略前已确认这几份与缓存等价。
+  HighlightComputeRequest withPayloadFrom(HighlightComputeRequest source) =>
+      HighlightComputeRequest(
+        signature: signature,
+        text: text,
+        dialogueEnabled: dialogueEnabled,
+        dialogueColor: dialogueColor,
+        highlightBold: highlightBold,
+        ctrlPressed: ctrlPressed,
+        outlineKeywords: source.outlineKeywords,
+        outlineColors: source.outlineColors,
+        customEnabled: customEnabled,
+        customItems: source.customItems,
+        sensitiveEnabled: sensitiveEnabled,
+        sensitiveColor: sensitiveColor,
+        sensitiveWords: source.sensitiveWords,
       );
 
   /// [signature] 里已有各开关与各词库的修订号，主题色与大纲关键词配色不在其中，
@@ -1112,6 +1152,51 @@ int _commonSuffixLength(
   return index;
 }
 
+/// 两份请求的规则载荷是否等价
+///
+/// 载荷被省略时 worker 不能只凭 [HighlightComputeRequest.signature] 信任缓存：
+/// 签名覆盖各词库修订号与开关，但配色（大纲关键词色、敏感词色）并不在其中，
+/// 必须逐项比到 ARGB。词表逐条比内容，比较发生在后台 isolate 内、不占输入
+/// 路径，而且是零分配，比把上千条词条再深拷一遍便宜。
+bool _samePayload(HighlightComputeRequest a, HighlightComputeRequest b) {
+  if (a.signature != b.signature) return false;
+  if (a.sensitiveColor.toARGB32() != b.sensitiveColor.toARGB32()) return false;
+  final List<String> aOutline = a.outlineKeywords;
+  final List<Color> aOutlineColors = a.outlineColors;
+  final List<String> bOutline = b.outlineKeywords;
+  final List<Color> bOutlineColors = b.outlineColors;
+  if (aOutline.length != bOutline.length ||
+      aOutlineColors.length != bOutlineColors.length) {
+    return false;
+  }
+  for (int i = 0; i < aOutline.length; i++) {
+    if (aOutline[i] != bOutline[i]) return false;
+  }
+  for (int i = 0; i < aOutlineColors.length; i++) {
+    if (aOutlineColors[i].toARGB32() != bOutlineColors[i].toARGB32()) {
+      return false;
+    }
+  }
+  final List<HighlightComputeItem> aItems = a.customItems;
+  final List<HighlightComputeItem> bItems = b.customItems;
+  if (aItems.length != bItems.length) return false;
+  for (int i = 0; i < aItems.length; i++) {
+    final HighlightComputeItem left = aItems[i];
+    final HighlightComputeItem right = bItems[i];
+    if (left.isRegex != right.isRegex || left.keyword != right.keyword) {
+      return false;
+    }
+    if (left.color.toARGB32() != right.color.toARGB32()) return false;
+  }
+  final List<String> aWords = a.sensitiveWords;
+  final List<String> bWords = b.sensitiveWords;
+  if (aWords.length != bWords.length) return false;
+  for (int i = 0; i < aWords.length; i++) {
+    if (aWords[i] != bWords[i]) return false;
+  }
+  return true;
+}
+
 /// 后台 worker 入口
 ///
 /// 顶层函数，不接受任何闭包上下文；收到请求后在自身 isolate 内解析，
@@ -1136,6 +1221,9 @@ void _highlightWorkerEntry(SendPort toMain) {
   List<int> mirroredLineStarts = const <int>[];
   int mirroredLineStartsRev = -1;
   bool mirroredLineStartsValid = false;
+  // 规则载荷镜像：最近一次随请求收到的完整词表类载荷。连续输入时词库不变，
+  // 主线程只发一个省略标志，这里就地补齐，省掉每帧上千条词条的深拷
+  HighlightComputeRequest? cachedPayload;
   port.listen((dynamic message) {
     if (message is! List || message.length < 2) return;
     if (message.length > 2 && message[2] is int) {
@@ -1143,8 +1231,25 @@ void _highlightWorkerEntry(SendPort toMain) {
       if (hint > dropBelow) dropBelow = hint;
     }
     final int seq = message[0] as int;
-    final HighlightComputeRequest request =
+    final HighlightComputeRequest incoming =
         message[1] as HighlightComputeRequest;
+    // 载荷被省略时用自己缓存的那一份补齐；对不上（worker 重启过、或主线程漏记
+    // 了一版）就回空标记，由主线程重置后带全量载荷重发，宁可多跑一次也不能拿
+    // 错的词表算出满屏错色
+    final HighlightComputeRequest request;
+    if (incoming.payloadOmitted) {
+      final HighlightComputeRequest? cached = cachedPayload;
+      if (cached == null || !_samePayload(incoming, cached)) {
+        toMain.send(<Object?>[seq, null]);
+        return;
+      }
+      request = incoming.withPayloadFrom(cached);
+    } else {
+      // 缓存时清掉正文：镜像已经持有同一份正文，这里只留词表类载荷，免得旧版
+      // 整章正文因为被这条缓存引用而多留一份在堆上
+      cachedPayload = incoming.withoutText;
+      request = incoming;
+    }
     // 镜像必须无条件跟上，哪怕这次请求已经过期：漏掉一步之后每条增量都对不上
     // rev，后面全部退化成全量重发，增量等于白做
     final Object? payload = message.length > 3 ? message[3] : null;
@@ -1315,6 +1420,18 @@ class HighlightRangeExecutor {
   /// 镜像版本号的自增值，只增不减，避免复用旧 rev 让 worker 误判为命中
   int _nextTextRev = 0;
 
+  /// 已发给 worker 的规则载荷分量：签名、敏感词色与四份词表
+  ///
+  /// 四份词表在上层按修订号缓存成不变列表，连续输入时跨帧是同一个实例，所以这
+  /// 里全是 O(1) 的实例比较，输入路径上不为比对摊平词表；任一处换成新列表（哪
+  /// 怕内容相同）都按变化处理，退回随请求重发全量载荷。
+  String? _sentSignature;
+  int _sentSensitiveArgb = 0;
+  List<String>? _sentSensitiveWords;
+  List<HighlightComputeItem>? _sentCustomItems;
+  List<String>? _sentOutlineKeywords;
+  List<Color>? _sentOutlineColors;
+
   /// 后台 isolate 确实不可用（spawn 失败，或连续多次计算异常）时置位，
   /// 置位期间走同步解析；冷却期过后会放一次探活，能起来就恢复后台解析
   bool _unavailable = false;
@@ -1439,6 +1556,47 @@ class HighlightRangeExecutor {
     _lastOutlineArgbs = argbs;
   }
 
+  /// 本帧的规则载荷是否与上次发给 worker 的完全一致
+  ///
+  /// 四份词表都由上层按修订号缓成不变列表，连续输入时跨帧是同一个实例，因此这
+  /// 里全是 O(1) 的实例比较：输入热路径上不为判定摊平上千条词条。签名与敏感词
+  /// 色是单值，顺手补齐配色这一类不在签名里的维度；实例与颜色任一处对不上就按
+  /// 变化处理，宁可多传一版也不能让 worker 拿旧词表算色。
+  bool _payloadUnchanged(HighlightComputeRequest request) {
+    if (_sentSignature == null || _sentSignature != request.signature) {
+      return false;
+    }
+    if (_sentSensitiveArgb != request.sensitiveColor.toARGB32()) return false;
+    return identical(_sentSensitiveWords, request.sensitiveWords) &&
+        identical(_sentCustomItems, request.customItems) &&
+        identical(_sentOutlineKeywords, request.outlineKeywords) &&
+        identical(_sentOutlineColors, request.outlineColors);
+  }
+
+  /// 记下这次随请求发出去的完整规则载荷
+  ///
+  /// 只留四份词表的引用与两个单值，不连正文一起留：缓存正文会让每次输入都多
+  /// 攥住一份整章字符串不放。worker 侧在同一时刻持有的是同一份内容，两边口径
+  /// 一一对应，作废时一起清空。
+  void _rememberSentPayload(HighlightComputeRequest request) {
+    _sentSignature = request.signature;
+    _sentSensitiveArgb = request.sensitiveColor.toARGB32();
+    _sentSensitiveWords = request.sensitiveWords;
+    _sentCustomItems = request.customItems;
+    _sentOutlineKeywords = request.outlineKeywords;
+    _sentOutlineColors = request.outlineColors;
+  }
+
+  /// 载荷镜像作废：下一次请求把词表类载荷连同正文一起重发
+  void _forgetSentPayload() {
+    _sentSignature = null;
+    _sentSensitiveArgb = 0;
+    _sentSensitiveWords = null;
+    _sentCustomItems = null;
+    _sentOutlineKeywords = null;
+    _sentOutlineColors = null;
+  }
+
   /// 首帧之后提前把 worker 起好
   ///
   /// 首次长正文输入时才去 spawn，那一次必然赶不上，只能先用主线程同步解析
@@ -1507,6 +1665,9 @@ class HighlightRangeExecutor {
       final int textLength = request.text.length;
       final int insertLength = textLength - prefix - suffix;
       final bool patchWins = insertLength * 4 <= textLength * 3;
+      // 规则载荷同理：词库一整章不变，连续输入时四份词表都是同一个列表实例，
+      // 判成没变就只发省略标志，worker 用自己缓存的那份补齐
+      final bool omitPayload = _payloadUnchanged(request);
       if (_mirrorValid && patchWins) {
         textPayload = HighlightTextPatch(
           baseRev: _mirrorRev,
@@ -1515,16 +1676,20 @@ class HighlightRangeExecutor {
           suffixLength: suffix,
           insertText: request.text.substring(prefix, textLength - suffix),
         );
-        outgoing = request.withoutText;
+        outgoing = request.strip(omitText: true, omitPayload: omitPayload);
       } else {
         textPayload = textRev;
-        outgoing = request;
+        outgoing = omitPayload
+            ? request.strip(omitText: false, omitPayload: true)
+            : request;
       }
       // 镜像当场记账：这次请求就算随后超时降级，worker 侧也已落到同一版本，
-      // 下一次必须按「已发出」的正文算增量，不能因为降级就错位
+      // 下一次必须按「已发出」的正文算增量，不能因为降级就错位；载荷缓存同理，
+      // 发出去就等于 worker 手里有了这一份，降级不影响下次省略
       _mirrorText = request.text;
       _mirrorRev = textRev;
       _mirrorValid = true;
+      if (!omitPayload) _rememberSentPayload(request);
       port.send(<Object>[seq, outgoing, seq - 1, textPayload]);
       final Duration budget = _timeoutFor(request.text.length);
       final HighlightComputeResult result =
@@ -1767,10 +1932,14 @@ class HighlightRangeExecutor {
   }
 
   /// 镜像作废：下一次请求改为全量发送，worker 侧收到全量后也重建镜像
+  ///
+  /// 规则载荷与正文镜像同生共死：worker 换过、回包对不上或结果解不开时，它手里
+  /// 那份载荷也不再可信，必须一起作废，否则下一次只发省略标志会算出满屏错色。
   void _resetMirror() {
     _mirrorValid = false;
     _mirrorText = '';
     _mirrorRev = 0;
+    _forgetSentPayload();
   }
 
   /// 卡死后的重启：杀掉并结算在飞请求，下一次请求会重新 spawn
@@ -1788,7 +1957,8 @@ class HighlightRangeExecutor {
     _pending.remove(seq);
     // worker 回包缺项说明协议对不上，按失败处理，别让越界访问抛到端口回调里
     if (message.length != 2 || message[1] is! TransferableTypedData) {
-      // 空标记多半是 worker 报正文 rev 对不上，镜像已经错位，重置后下次全量；
+      // 空标记有两种来源：worker 报正文 rev 对不上，或主线程省了载荷、worker 手里
+      // 那份对不上。两者都是基线错位，处理相同：重置镜像（连同载荷记录）后下次全量
       // 其余缺项是协议错误，仍按普通失败累计，避免一直白发请求
       _resetMirror();
       if (!completer.isCompleted) {
@@ -1843,6 +2013,8 @@ class HighlightRangeExecutor {
     _lastText = null;
     _lastResult = null;
     _costByBucket.clear();
+    // 载荷镜像由 _killWorker 里的 _resetMirror 一并清空，这里补一道显式兜底
+    _forgetSentPayload();
     _failPending(StateError('高亮 worker 已释放'));
   }
 }
