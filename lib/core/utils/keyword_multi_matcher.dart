@@ -9,6 +9,8 @@
 /// 且命中规则与原逐词扫描保持一致：
 /// - 同一个关键词的命中区间互不重叠（等价于 `indexOf` 后从 `index + length` 继续）；
 /// - 同一位置可同时命中多个不同关键词（如「长词」与「长」），交由上层按优先级合并。
+import 'dart:typed_data';
+
 class KeywordMultiMatcher {
   KeywordMultiMatcher(Iterable<String> keywords) {
     for (final String keyword in keywords) {
@@ -22,6 +24,16 @@ class KeywordMultiMatcher {
           _next.add(<int, int>{});
           _outputs.add(<int>[]);
           _next[node][code] = next;
+          if (node == 0) {
+            // 节点下标从 1 开始（0 是根），块里的 0 天然表示「没有这个子节点」
+            final int blockIndex = code >> _rootBlockShift;
+            Uint32List? block = _rootBlocks[blockIndex];
+            if (block == null) {
+              block = Uint32List(_rootBlockSize);
+              _rootBlocks[blockIndex] = block;
+            }
+            block[code & _rootBlockMask] = next;
+          }
         }
         node = next;
       }
@@ -32,6 +44,23 @@ class KeywordMultiMatcher {
 
   /// 前缀树各节点的子节点表（code unit → 节点下标）
   final List<Map<int, int>> _next = <Map<int, int>>[<int, int>{}];
+
+  /// 根节点的子节点按码元分块的稀疏表
+  ///
+  /// 根节点的查询次数与正文长度同阶：每敲一个字，每个起点都要问一次「这个字能
+  /// 不能作为某个关键词的首字」。走 Map 就是几十万次哈希加桶探测；换成按码元
+  /// 高 8 位分块、块内低 8 位直接索引之后，未命中的情形只花两次数组下标。只有
+  /// 真正用到的码元块才会分配，词库首字分散时也只多出几 KB。
+  final List<Uint32List?> _rootBlocks = List<Uint32List?>.filled(256, null);
+
+  /// 块内偏移的位数
+  static const int _rootBlockShift = 8;
+
+  /// 每块的槽数
+  static const int _rootBlockSize = 1 << _rootBlockShift;
+
+  /// 块内取下标用的掩码
+  static const int _rootBlockMask = _rootBlockSize - 1;
 
   /// 各节点对应的关键词下标（仅词尾节点非空）
   final List<List<int>> _outputs = <List<int>>[<int>[]];
@@ -44,8 +73,15 @@ class KeywordMultiMatcher {
 
   bool get isEmpty => _keywords.isEmpty;
 
+  /// 关键词原文的只读视图
+  List<String>? _keywordsView;
+
   /// 关键词原文（按构造顺序）
-  List<String> get keywords => List<String>.unmodifiable(_keywords);
+  ///
+  /// 构造完成后关键词不再变化，只读包装建一次即可；每次取都新建一层包装的话，
+  /// 上层每帧取一次长度表就要多分配一个列表。
+  List<String> get keywords =>
+      _keywordsView ??= List<String>.unmodifiable(_keywords);
 
   /// 在 [text] 中查找全部关键词命中，结果按起始位置升序
   ///
@@ -56,20 +92,31 @@ class KeywordMultiMatcher {
     final List<KeywordHit> hits = <KeywordHit>[];
     // 记录每个关键词上一次命中的结束位置，保证同一关键词不重叠
     final List<int> lastEnd = List<int>.filled(_keywords.length, 0);
+    final List<Uint32List?> rootBlocks = _rootBlocks;
     for (int start = 0; start < textLength; start++) {
-      int node = 0;
-      for (int i = start; i < textLength; i++) {
+      // 首字符先查根节点的分块表：绝大多数起点在这一步就被排除，省掉整条
+      // 前缀树路径上的哈希查询
+      final int firstCode = text.codeUnitAt(start);
+      final Uint32List? firstBlock = rootBlocks[firstCode >> _rootBlockShift];
+      if (firstBlock == null) continue;
+      int node = firstBlock[firstCode & _rootBlockMask];
+      if (node == 0) continue;
+      int i = start;
+      while (true) {
+        final List<int> outs = _outputs[node];
+        if (outs.isNotEmpty) {
+          final int end = i + 1;
+          for (final int pattern in outs) {
+            if (lastEnd[pattern] > start) continue;
+            lastEnd[pattern] = end;
+            hits.add(KeywordHit(start, end, pattern));
+          }
+        }
+        i++;
+        if (i >= textLength) break;
         final int? next = _next[node][text.codeUnitAt(i)];
         if (next == null) break;
         node = next;
-        final List<int> outs = _outputs[node];
-        if (outs.isEmpty) continue;
-        final int end = i + 1;
-        for (final int pattern in outs) {
-          if (lastEnd[pattern] > start) continue;
-          lastEnd[pattern] = end;
-          hits.add(KeywordHit(start, end, pattern));
-        }
       }
     }
     return hits;

@@ -107,9 +107,10 @@ class HighlightRangeResolver {
         if (openIndex == -1) break;
         final int closeIndex = text.indexOf(close, openIndex + open.length);
         if (closeIndex == -1) {
-          // 未找到匹配的右引号，跳过该左引号继续向后查找
-          searchStart = openIndex + 1;
-          continue;
+          // 从当前左引号一直找到文末都没有右引号，更靠后的左引号同样找不到：
+          // 原先是 searchStart = openIndex + 1 继续逐个左引号重扫后缀，正文里
+          // 有大量未闭合引号时退化成 O(n²)，这里直接整对放弃
+          break;
         }
         ranges.add(HighlightRange(
           openIndex,
@@ -177,8 +178,16 @@ class HighlightRangeResolver {
     // 按词长降序、起点升序排列：合并重叠时同优先级下先出现者生效，
     // 由此保持「长词优先着色」的既有表现
     final List<String> matched = matcher.keywords;
+    // 比较器会被调用 O(k log k) 次，每次进 getter 取一次字符串长度不划算；
+    // 先把各词条长度摊平到一个数组，比较时只做两次数组下标加一次比较
+    final List<int> matchedLengths = List<int>.generate(
+      matched.length,
+      (int index) => matched[index].length,
+      growable: false,
+    );
     hits.sort((KeywordHit a, KeywordHit b) {
-      final int byLength = matched[b.pattern].length.compareTo(matched[a.pattern].length);
+      final int byLength =
+          matchedLengths[b.pattern].compareTo(matchedLengths[a.pattern]);
       if (byLength != 0) return byLength;
       return a.start.compareTo(b.start);
     });
@@ -208,23 +217,54 @@ class HighlightRangeResolver {
     if (input.isEmpty) return const [];
 
     final int count = input.length;
-    final List<int> byStart = List<int>.generate(count, (int i) => i)
-      ..sort((int a, int b) {
-        final int byValue = input[a].start.compareTo(input[b].start);
-        return byValue != 0 ? byValue : a.compareTo(b);
-      });
-    final List<int> byEnd = List<int>.generate(count, (int i) => i)
-      ..sort((int a, int b) {
-        final int byValue = input[a].end.compareTo(input[b].end);
-        return byValue != 0 ? byValue : a.compareTo(b);
-      });
+    // 排序键打包成单个整数：value * base + index 的数值序等价于「先比 value、
+    // 相同再比下标」，但比较器里只剩一次整数比较，不必每次比较都进闭包取字段
+    final int base = count + 1;
+    final List<int> byStart = List<int>.generate(
+      count,
+      (int i) => input[i].start * base + i,
+      growable: false,
+    )..sort();
+    final List<int> byEnd = List<int>.generate(
+      count,
+      (int i) => input[i].end * base + i,
+      growable: false,
+    )..sort();
 
+    // 边界点由两串本就排好序的起点、终点归并去重得到：原先要把 2n 个偏移量
+    // 摊平再整体排序，等于多排了一倍的元素
     final List<int> points = <int>[];
-    for (final HighlightRange range in input) {
-      points.add(range.start);
-      points.add(range.end);
+    int leftCursor = 0;
+    int rightCursor = 0;
+    int lastPoint = 0;
+    while (leftCursor < count || rightCursor < count) {
+      int value;
+      if (rightCursor >= count) {
+        value = input[byStart[leftCursor] % base].start;
+        leftCursor++;
+      } else if (leftCursor >= count) {
+        value = input[byEnd[rightCursor] % base].end;
+        rightCursor++;
+      } else {
+        final int fromStart = input[byStart[leftCursor] % base].start;
+        final int fromEnd = input[byEnd[rightCursor] % base].end;
+        if (fromStart < fromEnd) {
+          value = fromStart;
+          leftCursor++;
+        } else if (fromEnd < fromStart) {
+          value = fromEnd;
+          rightCursor++;
+        } else {
+          value = fromStart;
+          leftCursor++;
+          rightCursor++;
+        }
+      }
+      if (points.isEmpty || lastPoint != value) {
+        points.add(value);
+        lastPoint = value;
+      }
     }
-    points.sort();
 
     final List<bool> active = List<bool>.filled(count, false);
     final List<int> activeList = <int>[];
@@ -238,15 +278,16 @@ class HighlightRangeResolver {
       if (segStart >= segEnd) continue;
 
       // 覆盖本段需要 range.start <= segStart 且 range.end >= segEnd
-      while (endCursor < count && input[byEnd[endCursor]].end < segEnd) {
-        final int index = byEnd[endCursor++];
+      while (endCursor < count && input[byEnd[endCursor] % base].end < segEnd) {
+        final int index = byEnd[endCursor++] % base;
         if (active[index]) {
           active[index] = false;
           activeList.remove(index);
         }
       }
-      while (startCursor < count && input[byStart[startCursor]].start <= segStart) {
-        final int index = byStart[startCursor++];
+      while (startCursor < count &&
+          input[byStart[startCursor] % base].start <= segStart) {
+        final int index = byStart[startCursor++] % base;
         if (!active[index]) {
           active[index] = true;
           activeList.add(index);
