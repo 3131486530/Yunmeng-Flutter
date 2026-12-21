@@ -810,17 +810,40 @@ int _decorationCode(TextDecoration? decoration) {
   return code;
 }
 
+/// 打包侧产出的八种装饰码值对应的固定对象
+///
+/// 0/1/2/4 原本就走常量；3/5/6/7 这类组合每还原一次都要摊一个部件列表再
+/// `TextDecoration.combine` 出一份新对象，而组合装饰的取值空间只有这四种。
+/// 直接按下标记住，取值与逐次 combine 出的对象逐值相等（combine 只按位记
+/// 装饰种类，与部件顺序无关）。
+final List<TextDecoration> _decorationTable = <TextDecoration>[
+  TextDecoration.none,
+  TextDecoration.underline,
+  TextDecoration.overline,
+  TextDecoration.combine(<TextDecoration>[
+    TextDecoration.underline,
+    TextDecoration.overline,
+  ]),
+  TextDecoration.lineThrough,
+  TextDecoration.combine(<TextDecoration>[
+    TextDecoration.underline,
+    TextDecoration.lineThrough,
+  ]),
+  TextDecoration.combine(<TextDecoration>[
+    TextDecoration.overline,
+    TextDecoration.lineThrough,
+  ]),
+  TextDecoration.combine(<TextDecoration>[
+    TextDecoration.underline,
+    TextDecoration.overline,
+    TextDecoration.lineThrough,
+  ]),
+];
+
 TextDecoration? _decorationOf(int code) {
   if (code == _absentCode) return null;
-  switch (code) {
-    case 0:
-      return TextDecoration.none;
-    case 1:
-      return TextDecoration.underline;
-    case 2:
-      return TextDecoration.overline;
-    case 4:
-      return TextDecoration.lineThrough;
+  if (code >= 0 && code < _decorationTable.length) {
+    return _decorationTable[code];
   }
   final List<TextDecoration> parts = <TextDecoration>[
     if ((code & 1) != 0) TextDecoration.underline,
@@ -835,12 +858,33 @@ FontWeight? _fontWeightOf(int code) {
   return FontWeight.values[code];
 }
 
-Color _colorOfArgb32(int argb) => Color.fromARGB(
-      (argb >> 24) & 0xFF,
-      (argb >> 16) & 0xFF,
-      (argb >> 8) & 0xFF,
-      argb & 0xFF,
-    );
+/// 颜色还原表的上限：一次结果里的配色最多也就几种，留 64 格足够
+const int _colorCacheLimit = 64;
+
+/// ARGB 到颜色的复用表
+///
+/// 解包时每条范围都要还原一次颜色（还有装饰色），一次结果动辄几千条，而配色
+/// 始终是同一批：逐条 `Color.fromARGB` 就是几千次对象分配，全落在主线程上。
+/// 按 ARGB 记住最近还原过的那几份，命中直接给同一实例；[Color] 不可变，复用
+/// 实例与新建实例逐值相等，渲染侧表现完全一致。
+final Map<int, Color> _colorCache = <int, Color>{};
+
+Color _colorOfArgb32(int argb) {
+  final Color? cached = _colorCache[argb];
+  if (cached != null) return cached;
+  final Color color = Color.fromARGB(
+    (argb >> 24) & 0xFF,
+    (argb >> 16) & 0xFF,
+    (argb >> 8) & 0xFF,
+    argb & 0xFF,
+  );
+  if (_colorCache.length >= _colorCacheLimit) {
+    // 配色换了整套就整表作废：条目极少，清空比重建淘汰顺序简单得多
+    _colorCache.clear();
+  }
+  _colorCache[argb] = color;
+  return color;
+}
 
 /// 出向回包头部槽位数
 ///
@@ -887,11 +931,21 @@ TransferableTypedData _packResult(HighlightComputeResult result) {
   packed[slot++] = outlineStarts.length;
   packed[slot++] = keywords.length;
   packed[slot++] = codeUnits;
+  // 同一批范围通常共用同一份配色对象：相邻两条颜色实例没变时直接沿用上一次
+  // 算出来的 ARGB，省掉逐条 toARGB32 的分支与位移。只是省重复计算，换实例时
+  // 照旧重算，取值不受影响
+  Color? packedColor;
+  int packedArgb = 0;
   for (final HighlightRange range in ranges) {
     final Color? decorationColor = range.decorationColor;
+    final Color rangeColor = range.color;
+    if (!identical(rangeColor, packedColor)) {
+      packedColor = rangeColor;
+      packedArgb = rangeColor.toARGB32();
+    }
     packed[slot++] = range.start;
     packed[slot++] = range.end;
-    packed[slot++] = range.color.toARGB32();
+    packed[slot++] = packedArgb;
     packed[slot++] = range.priority;
     packed[slot++] = range.background ? 1 : 0;
     packed[slot++] = _fontWeightCode(range.fontWeight);
