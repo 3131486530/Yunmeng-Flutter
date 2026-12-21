@@ -101,6 +101,13 @@ class ReEditorSpanBuilder {
   List<String> _outlineKeywords = const <String>[];
   List<Color> _outlineColors = const <Color>[];
 
+  /// 缓存：敏感词表转小写后的结果（词库修订号不变时复用）
+  ///
+  /// 词库动辄上千条，逐键把整份词表重新小写一遍纯属浪费；修订号未变时直接
+  /// 复用同一份只读列表，跨 isolate 的词表指纹也保持一致。
+  List<String> _sensitiveWordsCache = const <String>[];
+  int _sensitiveWordsRevision = -1;
+
   /// 行首空白（含首行缩进的全角空格）匹配式
   static final RegExp _leadingWhitespace = RegExp(r'^[\u3000\s]+');
 
@@ -123,8 +130,15 @@ class ReEditorSpanBuilder {
   /// 因此这里独立缓存一份，避免两套逻辑互相牵制。
   List<int> _sentenceLineStarts = const [];
 
-  /// 缓存：全文所有句子首字的起始偏移（句首开关关闭时为空集）
-  Set<int> _sentenceLeadStarts = const <int>{};
+  /// 缓存：全文所有句子首字的起始偏移（按偏移升序，句首开关关闭时为空表）
+  ///
+  /// 保存有序表而不是集合：按行取句首时二分定位本行区间即可，编辑时也能
+  /// 按改动段平移与局部重扫，不必每键重建一次整章集合。
+  List<int> _sentenceLeadStarts = const <int>[];
+
+  /// [_sentenceLeadStarts] 是按哪一版正文算出来的；与该版正文不是同一对象时
+  /// 说明句首表已过期，下次编辑只能整章重扫
+  String? _sentenceLeadText;
 
   /// 高亮范围异步刷新回调
   ///
@@ -181,7 +195,6 @@ class ReEditorSpanBuilder {
     // 文本变化后先按编辑增量平移旧范围：编辑点之前原样保留、之后整体偏移、
     // 跨越编辑点的范围按增量收缩，避免插入或删除后颜色整体错位跳变
     _shiftRangesForEdit(previousText, text);
-    _refreshSentenceLeads(text);
 
     final HighlightComputeRequest request = _buildRequest(context, text);
     if (text.length <= _asyncParseThreshold) {
@@ -356,30 +369,68 @@ class ReEditorSpanBuilder {
     if (_sentenceLeadStarts.isEmpty || lineText.isEmpty) return const [];
     if (index < 0 || index >= _sentenceLineStarts.length) return const [];
     final int lineStart = _sentenceLineStarts[index];
-    final List<({int start, int end})> result = <({int start, int end})>[];
-    final int length = lineText.length;
-    int i = 0;
-    while (i < length) {
-      final int end = SentenceLeadStyle.charEnd(lineText, i);
-      if (_sentenceLeadStarts.contains(lineStart + i)) {
-        result.add((start: i, end: end));
+    final int lineEnd = lineStart + lineText.length;
+    // 句首表按偏移升序：二分定位本行第一个句首后逐个换算到行内，
+    // 不必再逐字符查表
+    int low = 0;
+    int high = _sentenceLeadStarts.length;
+    while (low < high) {
+      final int mid = (low + high) >> 1;
+      if (_sentenceLeadStarts[mid] < lineStart) {
+        low = mid + 1;
+      } else {
+        high = mid;
       }
-      i = end;
+    }
+    if (low >= _sentenceLeadStarts.length) return const [];
+    final List<({int start, int end})> result = <({int start, int end})>[];
+    for (int i = low; i < _sentenceLeadStarts.length; i++) {
+      final int offset = _sentenceLeadStarts[i];
+      if (offset >= lineEnd) break;
+      final int local = offset - lineStart;
+      if (local < 0) continue;
+      result.add((start: local, end: SentenceLeadStyle.charEnd(lineText, local)));
     }
     return result;
   }
 
   /// 刷新句子首字缓存（开关关闭时清空，正文退化为不区分句首）
-  void _refreshSentenceLeads(String text) {
+  ///
+  /// [previousText] 与差分字段来自同一次编辑：句首表确认属于上一版正文时只重扫
+  /// 改动段覆盖的那几行，长章节每键省掉一次全文分句扫描。
+  void _refreshSentenceLeads(
+    String text, {
+    String? previousText,
+    int prefixLength = 0,
+    int insertLength = 0,
+    int suffixLength = 0,
+  }) {
     if (!_sentenceLeadEnabled) {
       _sentenceLineStarts = const [];
-      _sentenceLeadStarts = const <int>{};
+      _sentenceLeadStarts = const <int>[];
+      _sentenceLeadText = null;
       return;
     }
-    final ({List<int> lineStarts, Set<int> leadStarts}) scan =
-        SentenceLeadStyle.scanDocument(text);
+    final bool reusable = previousText != null &&
+        identical(_sentenceLeadText, previousText) &&
+        _sentenceLineStarts.isNotEmpty;
+    final ({List<int> lineStarts, List<int> leadStarts}) scan = reusable
+        ? SentenceLeadStyle.scanDocumentHinted(
+            text,
+            SentenceLeadHint(
+              previousText: previousText!,
+              previousLineStarts: _sentenceLineStarts,
+              previousLeadStarts: _sentenceLeadStarts,
+              previousLength: previousText!.length,
+              prefixLength: prefixLength,
+              insertLength: insertLength,
+              suffixLength: suffixLength,
+            ),
+          )
+        : SentenceLeadStyle.scanDocument(text);
     _sentenceLineStarts = scan.lineStarts;
     _sentenceLeadStarts = scan.leadStarts;
+    _sentenceLeadText = text;
   }
 
   /// 计算行首连续空白字符的数量（首行缩进等）
@@ -411,20 +462,37 @@ class ReEditorSpanBuilder {
   ///
   /// 命中区间互不重叠，合并后的着色段必然完整落在某一个关键词区间内。
   String? _outlineKeywordFor(int start, int end) {
-    for (final segment in _outlineSegments) {
-      if (segment.start <= start && segment.end >= end) return segment.keyword;
-    }
-    return null;
+    final int index = _outlineSegmentIndexAt(start);
+    if (index < 0) return null;
+    final ({int start, int end, String keyword}) segment = _outlineSegments[index];
+    return segment.end >= end ? segment.keyword : null;
   }
 
   /// 查找覆盖指定全文偏移的大纲关键词
   ///
   /// 供移动端点按关键词时定位命中词，需在关键词高亮开启后调用。
   String? outlineKeywordAt(int offset) {
-    for (final segment in _outlineSegments) {
-      if (segment.start <= offset && offset < segment.end) return segment.keyword;
+    final int index = _outlineSegmentIndexAt(offset);
+    if (index < 0) return null;
+    final ({int start, int end, String keyword}) segment = _outlineSegments[index];
+    return offset < segment.end ? segment.keyword : null;
+  }
+
+  /// 起始偏移不超过 [offset] 的最后一个大纲段下标（段按升序且互不重叠）
+  int _outlineSegmentIndexAt(int offset) {
+    final List<({int start, int end, String keyword})> segments = _outlineSegments;
+    if (segments.isEmpty) return -1;
+    int low = 0;
+    int high = segments.length;
+    while (low < high) {
+      final int mid = (low + high) >> 1;
+      if (segments[mid].start <= offset) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
     }
-    return null;
+    return low - 1;
   }
 
   /// 依据当前文本与配置构造一次解析请求
@@ -490,15 +558,22 @@ class ReEditorSpanBuilder {
 
     final SensitiveWordState? sensitiveState = sensitiveWord;
     final bool sensitiveEnabled = sensitiveState != null && sensitiveState.highlightEnabled;
-    final List<String> sensitiveWords = <String>[];
+    List<String> sensitiveWords = const <String>[];
     // 未自定义颜色时使用统一的标红默认值 #CF1818，不再跟随主题错误色
     Color sensitiveColor = const Color(0xFFCF1818);
     // 仅在标红开启时读取词库，关闭状态下不参与高亮计算
     final SensitiveWordState? activeSensitiveState = sensitiveEnabled ? sensitiveState : null;
     if (activeSensitiveState != null) {
-      for (final String word in activeSensitiveState.words) {
-        if (word.isNotEmpty) sensitiveWords.add(word.toLowerCase());
+      if (_sensitiveWordsRevision != activeSensitiveState.revision) {
+        final List<String> words = <String>[];
+        for (final String word in activeSensitiveState.words) {
+          if (word.isNotEmpty) words.add(word.toLowerCase());
+        }
+        // 普通列表即可：这份缓存只被读取（随请求发往后台 isolate 时会被复制）
+        _sensitiveWordsCache = words;
+        _sensitiveWordsRevision = activeSensitiveState.revision;
       }
+      sensitiveWords = _sensitiveWordsCache;
       // 颜色优先取用户自定义值，未设置时用默认标红
       final String customHex = activeSensitiveState.colorHex;
       if (customHex.isNotEmpty) sensitiveColor = ColorUtils.parseHex(customHex);
@@ -542,15 +617,26 @@ class ReEditorSpanBuilder {
     if (segmentCount == 0) {
       _outlineSegments = const [];
     } else {
-      _outlineSegments = List<({int start, int end, String keyword})>.generate(
+      final List<({int start, int end, String keyword})> segments =
+          List<({int start, int end, String keyword})>.generate(
         segmentCount,
         (int i) => (
           start: result.outlineStarts[i],
           end: result.outlineEnds[i],
           keyword: result.outlineKeywords[i],
         ),
-        growable: false,
       );
+      // 命中段必须按起点升序才能二分查找：worker 一般已按位置输出，
+      // 乱序时补一次排序，段互不重叠，排序不改变覆盖关系
+      bool ordered = true;
+      for (int i = 1; i < segments.length; i++) {
+        if (segments[i].start < segments[i - 1].start) {
+          ordered = false;
+          break;
+        }
+      }
+      if (!ordered) segments.sort((a, b) => a.start.compareTo(b.start));
+      _outlineSegments = segments;
     }
     return rangesChanged || linesChanged;
   }
@@ -657,6 +743,14 @@ class ReEditorSpanBuilder {
             ),
           );
     _lineStartsText = current;
+    // 句首表与行首表共用同一组前后缀值，同样按改动段增量重算
+    _refreshSentenceLeads(
+      current,
+      previousText: previous,
+      prefixLength: prefix,
+      insertLength: currentLength - prefix - suffix,
+      suffixLength: suffix,
+    );
     _rangesVersion++;
     _lineRangesCache.clear();
     if (_ranges.isEmpty) return;
