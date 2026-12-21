@@ -162,18 +162,23 @@ class HighlightTextPatch {
 /// 之后不再变化；扩容时匹配器会换一块更大的，这里把引用跟着换过去。
 Int32List _hitScratch = Int32List(0);
 
-/// 三段拼接一次成形
+/// 按改动段把原文拼成新正文
 ///
-/// `head + middle + tail` 会先拼出一份「头+中段」，再把这一整段复制一遍接上后缀，
-/// 长正文等于把整章多拷了一次；缓冲先把总长算出来再各写一次，只有一次分配一次
-/// 拷贝。段为空时直接跳过，不产生多余写入。
-String _joinThree(String head, String middle, String tail) {
-  if (middle.isEmpty && tail.isEmpty) return head;
-  final StringBuffer buffer = StringBuffer(head);
-  if (middle.isNotEmpty) buffer.write(middle);
-  if (tail.isNotEmpty) buffer.write(tail);
-  return buffer.toString();
-}
+/// 老写法先把头、尾各切一份临时串，再交给缓冲把这份「头」整段复制一遍接上尾，
+/// 长正文等于多出两份整段临时串和一次整串复制；[String.replaceRange] 直接由
+/// 码元段合成一块新串，只分配并拷贝一次，正好是这次编辑所需的量。
+/// 段为空时不必特判：前后缀长度为 0 时它退化成插入、追加或整体替换。
+String _splicePatch(
+  String source,
+  int prefixLength,
+  int suffixLength,
+  String insertText,
+) =>
+    source.replaceRange(
+      prefixLength,
+      source.length - suffixLength,
+      insertText,
+    );
 
 /// 自定义词条分桶的复用缓冲
 ///
@@ -443,28 +448,51 @@ List<int> lineStartsWithHint(String text, HighlightLineStartsHint hint) {
   final int delta = text.length - oldLength;
   // 改动点之前（含正好落在改动点上的）行首原样保留
   final int keep = _lastLineStartAtOrBefore(previous, prefix);
-  // sublist 一次分配到目标长度再整段复制；List.of 套 take 拿到的是惰性可迭代，
-  // 只能逐元素追加，growable 列表还要一路扩容
-  final List<int> starts = previous.sublist(0, keep);
-  // 插入段里出现的换行全是新的行首
   final int limit = prefix + insertLength;
+  // 插入段里会新增几个行首先数一遍：插入段只有几十个码元，多扫这一遍换来的是
+  // 一次精确预分配，后面按下标写值既不扩容也不再为「先 sublist 取保留段」多
+  // 分配一份表；长章节几万行时省掉的是逐次扩容的整表搬移
+  int insertedLines = 0;
   int cursor = prefix;
   while (true) {
     final int index = text.indexOf('\n', cursor);
     if (index < 0 || index >= limit) break;
-    starts.add(index + 1);
+    insertedLines++;
+    cursor = index + 1;
+  }
+  // 保留段 + 插入段新行首 + 后缀段整体上界就是旧表长加新行首数，一次给足
+  final List<int> starts = List<int>.filled(
+    previous.length + insertedLines,
+    0,
+    growable: true,
+  );
+  int count = 0;
+  for (int i = 0; i < keep; i++) {
+    starts[count++] = previous[i];
+  }
+  // 插入段里出现的换行全是新的行首
+  cursor = prefix;
+  while (true) {
+    final int index = text.indexOf('\n', cursor);
+    if (index < 0 || index >= limit) break;
+    starts[count++] = index + 1;
     cursor = index + 1;
   }
   // 后缀段整体平移；产生旧行首的那个换行若落在被删掉的那一段里，这个行首跟着
-  // 消失，不能只按「行首本身是否在删除区间内」判断
+  // 消失，不能只按「行首本身是否在删除区间内」判断。
+  // 末项单独记着，不再每写一条都回头读一次表尾
   final int oldSuffixStart = oldLength - suffix;
+  int last = count == 0 ? -1 : starts[count - 1];
   for (int i = keep; i < previous.length; i++) {
     final int old = previous[i];
     if (old <= oldSuffixStart) continue;
     final int moved = old + delta;
-    if (starts.isNotEmpty && moved <= starts.last) continue;
-    starts.add(moved);
+    if (moved <= last) continue;
+    starts[count++] = moved;
+    last = moved;
   }
+  // 预分配只是上界，实际条数可能少几条（边界处的旧行首会被丢掉）
+  if (starts.length != count) starts.length = count;
   return starts;
 }
 
@@ -802,21 +830,24 @@ TransferableTypedData _packResult(HighlightComputeResult result) {
     packed[slot++] = decorationColor == null ? 0 : 1;
     packed[slot++] = decorationColor == null ? 0 : decorationColor.toARGB32();
   }
-  for (final int value in lineStarts) {
-    packed[slot++] = value;
+  // 整数段按下标写：worker 路径上这几张表是增长列表，for-in 每条都要过一次
+  // 迭代器；索引访问对增长列表与 Int32List 都是直接取，打包时少一层中转
+  for (int i = 0; i < lineStarts.length; i++) {
+    packed[slot++] = lineStarts[i];
   }
-  for (final int value in outlineStarts) {
-    packed[slot++] = value;
+  for (int i = 0; i < outlineStarts.length; i++) {
+    packed[slot++] = outlineStarts[i];
   }
-  for (final int value in outlineEnds) {
-    packed[slot++] = value;
+  for (int i = 0; i < outlineEnds.length; i++) {
+    packed[slot++] = outlineEnds[i];
   }
-  for (final String keyword in keywords) {
-    packed[slot++] = keyword.length;
+  for (int i = 0; i < keywords.length; i++) {
+    packed[slot++] = keywords[i].length;
   }
-  for (final String keyword in keywords) {
-    for (int i = 0; i < keyword.length; i++) {
-      packed[slot++] = keyword.codeUnitAt(i);
+  for (int i = 0; i < keywords.length; i++) {
+    final String keyword = keywords[i];
+    for (int c = 0; c < keyword.length; c++) {
+      packed[slot++] = keyword.codeUnitAt(c);
     }
   }
   // 缓冲按最大规模常驻，本次只把写过的那一段交出去：视图不复制，转移对象
@@ -1007,10 +1038,6 @@ void _highlightWorkerEntry(SendPort toMain) {
         toMain.send(<Object?>[seq, null]);
         return;
       }
-      final String head = mirrored.substring(0, payload.prefixLength);
-      final String tail = payload.suffixLength == 0
-          ? ''
-          : mirrored.substring(mirrored.length - payload.suffixLength);
       // 行首表缓存的版本必须与这次补丁的基线对齐，对不上就整章重扫：宁可多扫
       // 一帧，也不能拿别的版本的行首表平移出错位的偏移
       if (mirroredLineStartsValid && mirroredLineStartsRev == payload.baseRev) {
@@ -1030,12 +1057,14 @@ void _highlightWorkerEntry(SendPort toMain) {
           : null;
       final bool foldedUsable =
           previousFolded != null && previousFolded.length == mirrored.length;
-      // 后缀为空时少拼一次；后缀非空时改用缓冲一次成形，别为了接后缀把「头+
-      // 插入」这整段再复制一遍
-      final String patched = tail.isEmpty
-          ? head + payload.insertText
-          : _joinThree(head, payload.insertText, tail);
-      mirrored = patched;
+      // 头、插入段、尾一次合成为新正文：不再先切出两段临时串、再由缓冲把「头」
+      // 整段复制一遍，整章正文只分配并拷贝这一次
+      mirrored = _splicePatch(
+        mirrored,
+        payload.prefixLength,
+        payload.suffixLength,
+        payload.insertText,
+      );
       mirroredRev = payload.newRev;
       mirroredValid = true;
       text = mirrored;
@@ -1045,17 +1074,13 @@ void _highlightWorkerEntry(SendPort toMain) {
         final String inserted = payload.insertText.isEmpty
             ? ''
             : HighlightRangeResolver.foldText(payload.insertText);
-        // 折叠串同样三段拼一次成形：头尾各切一段、中间是插入段的折叠结果，省掉
-        // 「先拼头+插入、再把整段复制一遍接后缀」的第二次整串拷贝
-        final String candidate = _joinThree(
-          payload.prefixLength == 0
-              ? ''
-              : previousFoldedText.substring(0, payload.prefixLength),
+        // 折叠串按同一处改动段合成：头尾取自上一版折叠串、中间是插入段的折叠
+        // 结果，同样只分配并拷贝一次
+        final String candidate = _splicePatch(
+          previousFoldedText,
+          payload.prefixLength,
+          payload.suffixLength,
           inserted,
-          payload.suffixLength == 0
-              ? ''
-              : previousFoldedText.substring(
-                  previousFoldedText.length - payload.suffixLength),
         );
         // 折完仍与正文等长，说明逐码元对齐，下一帧还能继续增量
         if (candidate.length == mirrored.length) {
