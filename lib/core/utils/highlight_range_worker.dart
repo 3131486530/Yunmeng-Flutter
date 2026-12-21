@@ -94,13 +94,9 @@ class HighlightComputeRequest {
         sensitiveWords: sensitiveWords,
       );
 
-  /// 影响解析结果的输入指纹（正文之外的部分）
-  ///
   /// [signature] 里已有各开关与各词库的修订号，主题色与大纲关键词配色不在其中，
-  /// 这里补上；正文另用同一字符串实例判断。两者都一致时可以直接复用上次结果。
-  String get runKey =>
-      '$signature|${dialogueColor.toARGB32()}|'
-      '${outlineColors.map((Color color) => color.toARGB32()).join(",")}';
+  /// 判断能否复用上次结果时由 [HighlightRangeExecutor] 另行按分量补齐，正文则用
+  /// 同一字符串实例判断。
 }
 
 /// 一次全文高亮解析的输出
@@ -913,12 +909,14 @@ HighlightComputeResult _unpackResult(TransferableTypedData data) {
   slot += outlineCount;
   final Int32List keywordLengths = _sliceInts(packed, slot, keywordCount);
   slot += keywordCount;
-  final List<String> keywords = <String>[];
+  // 关键词条数头部已经给了，按条数一次分配再按下标写，不走 growable 的
+  // 逐次扩容；下游仍按可增长列表用，不改结果对象的既有契约
+  final List<String> keywords = List<String>.filled(keywordCount, '');
   if (keywordCount > 0) {
     int codeStart = slot;
     for (int i = 0; i < keywordCount; i++) {
       final int length = keywordLengths[i];
-      keywords.add(String.fromCharCodes(packed, codeStart, codeStart + length));
+      keywords[i] = String.fromCharCodes(packed, codeStart, codeStart + length);
       codeStart += length;
     }
   }
@@ -1197,12 +1195,19 @@ class HighlightRangeExecutor {
   /// 判定不可用的时间，用来算探活冷却
   DateTime? _unavailableAt;
 
-  /// 上一次成功解析的输入指纹、正文与结果
+  /// 上一次成功解析的规则分量、正文与结果
   ///
   /// 样式重算、词库修订号或配色变化时会拿同一份正文再问一次，正文没变就没必要
   /// 再跨一趟 isolate 把整章重新解析；正文按同一字符串实例判断，宁可少命中
   /// 也不拿不同实例去猜内容相同。
-  String? _lastRunKey;
+  ///
+  /// 规则部分按分量逐项比，不再拼中间串：原先每次输入都把签名、对话色与整套
+  /// 大纲配色拼成一个字符串再比对，签名本身不短，拼一次就是按码元整段复制的
+  /// 临时串，还要为它算一遍字符串哈希，而这笔开销每帧都要付。配色逐项比较的
+  /// 条数本来就少，改成按分量比之后全程零分配。
+  String? _lastSignature;
+  int _lastDialogueArgb = 0;
+  Int32List _lastOutlineArgbs = Int32List(0);
   String? _lastText;
   HighlightComputeResult? _lastResult;
 
@@ -1278,6 +1283,35 @@ class HighlightRangeExecutor {
   final Map<int, Completer<HighlightComputeResult>> _pending =
       <int, Completer<HighlightComputeResult>>{};
 
+  /// 规则是否与上次一致
+  ///
+  /// 签名覆盖各开关与词库修订号，对话色与大纲配色不在签名里，这里逐项补齐；
+  /// 与复用判断里的正文实例比对合起来才等于「同一份输入」。逐项比全程零分配，
+  /// 大纲配色即使一条都没配也只是比一次长度。
+  bool _sameRules(HighlightComputeRequest request) {
+    if (_lastSignature != request.signature) return false;
+    if (_lastDialogueArgb != request.dialogueColor.toARGB32()) return false;
+    final List<Color> colors = request.outlineColors;
+    final Int32List remembered = _lastOutlineArgbs;
+    if (remembered.length != colors.length) return false;
+    for (int i = 0; i < colors.length; i++) {
+      if (remembered[i] != colors[i].toARGB32()) return false;
+    }
+    return true;
+  }
+
+  /// 记下这次请求的规则分量，配色折算成 ARGB 存一份定长表
+  void _rememberRules(HighlightComputeRequest request) {
+    _lastSignature = request.signature;
+    _lastDialogueArgb = request.dialogueColor.toARGB32();
+    final List<Color> colors = request.outlineColors;
+    final Int32List argbs = Int32List(colors.length);
+    for (int i = 0; i < colors.length; i++) {
+      argbs[i] = colors[i].toARGB32();
+    }
+    _lastOutlineArgbs = argbs;
+  }
+
   /// 首帧之后提前把 worker 起好
   ///
   /// 首次长正文输入时才去 spawn，那一次必然赶不上，只能先用主线程同步解析
@@ -1303,7 +1337,7 @@ class HighlightRangeExecutor {
     final HighlightComputeResult? cached = _lastResult;
     if (cached != null &&
         identical(_lastText, request.text) &&
-        _lastRunKey == request.runKey) {
+        _sameRules(request)) {
       return cached;
     }
     _recoverFromUnavailable();
@@ -1372,8 +1406,8 @@ class HighlightRangeExecutor {
       _consecutiveTimeouts = 0;
       stopwatch.stop();
       _rememberCost(request.text.length, stopwatch.elapsed);
-      // 记下这次输入与结果，下一次同样的输入直接复用它
-      _lastRunKey = request.runKey;
+      // 记下这次输入的规则分量、正文与结果，下一次同样的输入直接复用它
+      _rememberRules(request);
       _lastText = request.text;
       _lastResult = result;
       return result;
@@ -1677,7 +1711,8 @@ class HighlightRangeExecutor {
     _unavailable = false;
     _unavailableAt = null;
     // 上一次结果里握着整章范围列表与正文引用，释放时一并放掉
-    _lastRunKey = null;
+    _lastSignature = null;
+    _lastOutlineArgbs = Int32List(0);
     _lastText = null;
     _lastResult = null;
     _costByBucket.clear();
