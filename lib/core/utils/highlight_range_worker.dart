@@ -306,11 +306,10 @@ HighlightComputeResult computeHighlightRanges(
   if (request.customEnabled) {
     final _CompiledRules rules = _compiledRulesOf(request);
     final List<HighlightComputeItem> items = request.customItems;
-    final List<List<HighlightRange>> perItem =
-        List<List<HighlightRange>>.generate(
-          items.length,
-          (_) => <HighlightRange>[],
-        );
+    // 按词条下标分桶，桶在第一次命中时才建：词条几十条而正文里只命中少数几条
+    // 时，不必为每个词条都先建一个空列表
+    final List<List<HighlightRange>?> perItem =
+        List<List<HighlightRange>?>.filled(items.length, null);
 
     for (final MapEntry<int, RegExp> entry in rules.regexes) {
       perItem[entry.key] = HighlightRangeResolver.parseRegexRanges(
@@ -325,7 +324,7 @@ HighlightComputeResult computeHighlightRanges(
       final List<int> slots = rules.literalSlots;
       for (final KeywordHit hit in matcher.findMatches(text)) {
         final int slot = slots[hit.pattern];
-        perItem[slot].add(
+        (perItem[slot] ??= <HighlightRange>[]).add(
           HighlightRange(
             hit.start,
             hit.end,
@@ -338,8 +337,10 @@ HighlightComputeResult computeHighlightRanges(
     }
 
     // 按词条顺序拼接，同优先级下与配置里的先后顺序一致
-    for (final List<HighlightRange> itemRanges in perItem) {
-      if (itemRanges.isNotEmpty) ranges.addAll(itemRanges);
+    for (final List<HighlightRange>? itemRanges in perItem) {
+      if (itemRanges != null && itemRanges.isNotEmpty) {
+        ranges.addAll(itemRanges);
+      }
     }
   }
 
@@ -360,16 +361,26 @@ HighlightComputeResult computeHighlightRanges(
       final List<Color> colors = rules.outlineColors;
       // keywords 的 getter 每次调用都会新建一层只读包装，循环外取一次
       final List<String> keywords = matcher.keywords;
+      // 占位位图只覆盖命中实际占据的区间：按整章长度分配的话，长章节每输入一个
+      // 字都要申请并清零一块与正文等长的字节数组，GC 压力比扫描本身还大
+      int spanStart = text.length;
+      int spanEnd = 0;
+      for (final KeywordHit hit in hits) {
+        if (hit.start < spanStart) spanStart = hit.start;
+        if (hit.end > spanEnd) spanEnd = hit.end;
+      }
       Uint8List? occupied;
       for (final KeywordHit hit in hits) {
-        occupied ??= Uint8List(text.length);
-        int cursor = hit.start;
-        while (cursor < hit.end && occupied[cursor] == 0) {
+        occupied ??= Uint8List(spanEnd - spanStart);
+        final int hitStart = hit.start - spanStart;
+        final int hitEnd = hit.end - spanStart;
+        int cursor = hitStart;
+        while (cursor < hitEnd && occupied[cursor] == 0) {
           cursor++;
         }
         // 与已接受的更长关键词重叠，整段丢弃，避免两层着色在边界处叠加
-        if (cursor < hit.end) continue;
-        for (int i = hit.start; i < hit.end; i++) {
+        if (cursor < hitEnd) continue;
+        for (int i = hitStart; i < hitEnd; i++) {
           occupied[i] = 1;
         }
         outlineStarts.add(hit.start);
@@ -474,37 +485,110 @@ Color _colorOfArgb32(int argb) => Color.fromARGB(
       argb & 0xFF,
     );
 
-/// 把范围列表打包为可零拷贝转移的字节块
-TransferableTypedData _packRanges(List<HighlightRange> ranges) {
-  final Int32List packed = Int32List(ranges.length * _rangeSlotCount);
+/// 出向回包头部槽位数
+///
+/// 头部依次是：高亮范围条数、行首偏移条数、大纲段数、大纲关键词个数、
+/// 关键词总码元数；其后按顺序排各段数据。
+const int _resultHeaderLength = 5;
+
+/// 把一次解析结果整体打包为可零拷贝转移的字节块
+///
+/// 之前范围、行首偏移、两段大纲区间与关键词分五段跨 isolate，主 isolate 要
+/// materialize 四次，再分别把三份整数列表拷一遍、把关键词列表也拷一遍。合成
+/// 一块后只需 materialize 一次，整数段按视图切片直接取用，关键词按 UTF-16
+/// 码元随块一起搬，省掉三次转移与三次列表拷贝。
+TransferableTypedData _packResult(HighlightComputeResult result) {
+  final List<HighlightRange> ranges = result.ranges;
+  final List<int> lineStarts = result.lineStarts;
+  final List<int> outlineStarts = result.outlineStarts;
+  final List<int> outlineEnds = result.outlineEnds;
+  final List<String> keywords = result.outlineKeywords;
+  int codeUnits = 0;
+  for (final String keyword in keywords) {
+    codeUnits += keyword.length;
+  }
+  final int total = _resultHeaderLength +
+      ranges.length * _rangeSlotCount +
+      lineStarts.length +
+      outlineStarts.length +
+      outlineEnds.length +
+      keywords.length +
+      codeUnits;
+  final Int32List packed = Int32List(total);
   int slot = 0;
+  packed[slot++] = ranges.length;
+  packed[slot++] = lineStarts.length;
+  packed[slot++] = outlineStarts.length;
+  packed[slot++] = keywords.length;
+  packed[slot++] = codeUnits;
   for (final HighlightRange range in ranges) {
     final Color? decorationColor = range.decorationColor;
-    packed[slot] = range.start;
-    packed[slot + 1] = range.end;
-    packed[slot + 2] = range.color.toARGB32();
-    packed[slot + 3] = range.priority;
-    packed[slot + 4] = range.background ? 1 : 0;
-    packed[slot + 5] = _fontWeightCode(range.fontWeight);
-    packed[slot + 6] = _decorationCode(range.decoration);
-    packed[slot + 7] = decorationColor == null ? 0 : 1;
-    packed[slot + 8] = decorationColor == null ? 0 : decorationColor.toARGB32();
-    slot += _rangeSlotCount;
+    packed[slot++] = range.start;
+    packed[slot++] = range.end;
+    packed[slot++] = range.color.toARGB32();
+    packed[slot++] = range.priority;
+    packed[slot++] = range.background ? 1 : 0;
+    packed[slot++] = _fontWeightCode(range.fontWeight);
+    packed[slot++] = _decorationCode(range.decoration);
+    packed[slot++] = decorationColor == null ? 0 : 1;
+    packed[slot++] = decorationColor == null ? 0 : decorationColor.toARGB32();
+  }
+  for (final int value in lineStarts) {
+    packed[slot++] = value;
+  }
+  for (final int value in outlineStarts) {
+    packed[slot++] = value;
+  }
+  for (final int value in outlineEnds) {
+    packed[slot++] = value;
+  }
+  for (final String keyword in keywords) {
+    packed[slot++] = keyword.length;
+  }
+  for (final String keyword in keywords) {
+    for (int i = 0; i < keyword.length; i++) {
+      packed[slot++] = keyword.codeUnitAt(i);
+    }
   }
   return TransferableTypedData.fromList(<TypedData>[packed]);
 }
 
-/// 主 isolate 侧把字节块还原为范围列表
-List<HighlightRange> _unpackRanges(TransferableTypedData data) {
+/// 主 isolate 侧把字节块还原为解析结果
+///
+/// 头部长度与各段条数先校验一遍总长，字节块与当前协议对不上时立刻抛错，不让
+/// 越界访问抛进端口回调里；整数段全部按视图切片，不再逐段拷贝。
+HighlightComputeResult _unpackResult(TransferableTypedData data) {
   final Int32List packed = data.materialize().asInt32List();
-  if (packed.length % _rangeSlotCount != 0) {
-    throw StateError('高亮范围字节长度不合法');
+  if (packed.length < _resultHeaderLength) {
+    throw StateError('高亮结果字节长度不合法');
   }
-  final int count = packed.length ~/ _rangeSlotCount;
-  final List<HighlightRange> ranges =
-      List<HighlightRange>.filled(count, _blankRange);
   int slot = 0;
-  for (int i = 0; i < count; i++) {
+  final int rangeCount = packed[slot++];
+  final int lineCount = packed[slot++];
+  final int outlineCount = packed[slot++];
+  final int keywordCount = packed[slot++];
+  final int codeUnitCount = packed[slot++];
+  if (rangeCount < 0 ||
+      lineCount < 0 ||
+      outlineCount < 0 ||
+      keywordCount < 0 ||
+      codeUnitCount < 0) {
+    throw StateError('高亮结果字节长度不合法');
+  }
+  final int expected = _resultHeaderLength +
+      rangeCount * _rangeSlotCount +
+      lineCount +
+      outlineCount * 2 +
+      keywordCount +
+      codeUnitCount;
+  if (expected != packed.length) {
+    throw StateError('高亮结果字节长度不合法');
+  }
+  final List<HighlightRange> ranges =
+      List<HighlightRange>.filled(rangeCount, _blankRange);
+  for (int i = 0; i < rangeCount; i++) {
+    final Color? decorationColor =
+        packed[slot + 7] == 0 ? null : _colorOfArgb32(packed[slot + 8]);
     ranges[i] = HighlightRange(
       packed[slot],
       packed[slot + 1],
@@ -513,31 +597,45 @@ List<HighlightRange> _unpackRanges(TransferableTypedData data) {
       background: packed[slot + 4] != 0,
       fontWeight: _fontWeightOf(packed[slot + 5]),
       decoration: _decorationOf(packed[slot + 6]),
-      decorationColor:
-          packed[slot + 7] == 0 ? null : _colorOfArgb32(packed[slot + 8]),
+      decorationColor: decorationColor,
     );
     slot += _rangeSlotCount;
   }
-  return ranges;
+  final Int32List lineStarts = _sliceInts(packed, slot, lineCount);
+  slot += lineCount;
+  final Int32List outlineStarts = _sliceInts(packed, slot, outlineCount);
+  slot += outlineCount;
+  final Int32List outlineEnds = _sliceInts(packed, slot, outlineCount);
+  slot += outlineCount;
+  final Int32List keywordLengths = _sliceInts(packed, slot, keywordCount);
+  slot += keywordCount;
+  final List<String> keywords = <String>[];
+  if (keywordCount > 0) {
+    int codeStart = slot;
+    for (int i = 0; i < keywordCount; i++) {
+      final int length = keywordLengths[i];
+      keywords.add(String.fromCharCodes(packed, codeStart, codeStart + length));
+      codeStart += length;
+    }
+  }
+  return HighlightComputeResult(
+    ranges: ranges,
+    lineStarts: lineStarts,
+    outlineStarts: outlineStarts,
+    outlineEnds: outlineEnds,
+    outlineKeywords: keywords,
+  );
 }
 
-/// 偏移数组同样走定长整数数组，避免装箱整数列表
-///
-/// 用 [Int32List.fromList] 一条内建路径完成，长章节每行一个行首偏移，手写循环
-/// 在几万个元素上白白多跑一遍下标检查。
-Int32List _packInts(List<int> values) => Int32List.fromList(values);
-
-List<int> _unpackInts(Object? payload) {
-  if (payload is Int32List) return payload;
-  if (payload is List) return List<int>.from(payload);
-  throw StateError('高亮解析结果缺少偏移数组');
-}
-
-/// 大纲关键词随结果回传；泛型类型跨 isolate 保留，能直接复用就不必再拷一遍
-List<String> _unpackStrings(Object? payload) {
-  if (payload is List<String>) return payload;
-  if (payload is List) return List<String>.from(payload);
-  throw StateError('高亮解析结果缺少大纲关键词');
+/// 按视图切一段整数，不做拷贝；空段直接给空数组
+Int32List _sliceInts(Int32List packed, int offset, int count) {
+  if (count <= 0) return Int32List(0);
+  // 带上原视图自己的起始字节，别假设字节块一定从 0 开始
+  return Int32List.view(
+    packed.buffer,
+    packed.offsetInBytes + offset * 4,
+    count,
+  );
 }
 
 /// worker 报正文镜像版本对不上
@@ -651,14 +749,7 @@ void _highlightWorkerEntry(SendPort toMain) {
     try {
       final HighlightComputeResult result =
           computeHighlightRanges(request, textOverride: text);
-      toMain.send(<Object>[
-        seq,
-        _packRanges(result.ranges),
-        _packInts(result.lineStarts),
-        _packInts(result.outlineStarts),
-        _packInts(result.outlineEnds),
-        result.outlineKeywords,
-      ]);
+      toMain.send(<Object>[seq, _packResult(result)]);
     } catch (_) {
       // 解析失败时回一个空标记，由主 isolate 降级为同步计算
       toMain.send(<Object?>[seq, null]);
@@ -1132,7 +1223,7 @@ class HighlightRangeExecutor {
     if (completer == null) return;
     _pending.remove(seq);
     // worker 回包缺项说明协议对不上，按失败处理，别让越界访问抛到端口回调里
-    if (message[1] is! TransferableTypedData || message.length < 6) {
+    if (message.length != 2 || message[1] is! TransferableTypedData) {
       // 空标记多半是 worker 报正文 rev 对不上，镜像已经错位，重置后下次全量；
       // 其余缺项是协议错误，仍按普通失败累计，避免一直白发请求
       _resetMirror();
@@ -1148,13 +1239,7 @@ class HighlightRangeExecutor {
     if (completer.isCompleted) return;
     try {
       completer.complete(
-        HighlightComputeResult(
-          ranges: _unpackRanges(message[1] as TransferableTypedData),
-          lineStarts: _unpackInts(message[2]),
-          outlineStarts: _unpackInts(message[3]),
-          outlineEnds: _unpackInts(message[4]),
-          outlineKeywords: _unpackStrings(message[5]),
-        ),
+        _unpackResult(message[1] as TransferableTypedData),
       );
     } catch (_) {
       // 字节块与当前协议对不上时按失败处理，由调用方降级为同步解析
