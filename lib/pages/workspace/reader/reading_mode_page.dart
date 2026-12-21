@@ -9,6 +9,7 @@ import 'package:yunmeng/core/providers/riverpod/outline_keyword_controller.dart'
 import 'package:yunmeng/core/utils/keyword_multi_matcher.dart';
 import 'package:yunmeng/core/utils/no_transition_route.dart';
 import 'package:yunmeng/core/models/custom_highlight.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:yunmeng/core/services/reader/reader_tts_service.dart';
 import 'package:yunmeng/core/services/settings_service.dart';
@@ -1674,16 +1675,9 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     _lastPaginatedTitle = title;
 
     // 高亮解析（对话高亮、自定义关键词、大纲关键词）同样在 build 阶段同步跑，
-    // 任一处抛错都会把整页排版打断；正文优先，解析失败就按无高亮继续分页，
-    // 原因记在页面底部，既不影响出字，也能看出是哪一环出的问题
-    String rangeError = '';
-    List<HighlightRange> ranges;
-    try {
-      ranges = _resolveRanges(context, content);
-    } catch (error) {
-      ranges = const <HighlightRange>[];
-      rangeError = '高亮解析失败：$error';
-    }
+    // 但三类高亮各自兜底：坏数据只让对应那一条不着色，既不打断分页，也不往
+    // 页面底部挂「排版异常」提示，诊断信息只写调试日志
+    final List<HighlightRange> ranges = _resolveRanges(context, content);
     _ranges = ranges;
     List<ReaderPageSlice> pages;
     try {
@@ -1705,17 +1699,15 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
           _paragraphStarts = starts;
         },
       );
-      _paginateError = rangeError;
+      _paginateError = '';
     } catch (error) {
       // 排版自身出错时一个块都落不了页，整章就成了「有背景、没内容」。
       // 这里退到按段切页、不量行高的简单分页：正文字先显示出来，
-      // 再把异常摘要压在页面底部，能看出是量高、切块还是高亮哪一环出的问题
+      // 原因只记分页自身这一层，高亮那几类已在 _resolveRanges 里各自兜掉
       _paragraphs = content.split('\n');
       _paragraphStarts = _fallbackParagraphStarts(_paragraphs);
       pages = _fallbackPages(_paragraphs);
-      _paginateError = rangeError.isEmpty
-          ? error.toString()
-          : '$rangeError\n$error';
+      _paginateError = error.toString();
     }
     _pages = pages;
     if (_pages.isEmpty) {
@@ -1786,69 +1778,91 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     final SettingsService settings = SettingsService.instance;
     final List<HighlightRange> ranges = <HighlightRange>[];
 
-    if (settings.dialogueHighlightEnabled) {
-      ranges.addAll(
-        HighlightRangeResolver.parseDialogueRanges(
-          text,
-          ColorUtils.getDialogueHighlightColorForTheme(context),
-          fontWeight: settings.highlightBoldEnabled ? FontWeight.bold : null,
-        ),
-      );
+    // 对话高亮：整段解析，出错就这一整类不着色
+    try {
+      if (settings.dialogueHighlightEnabled) {
+        ranges.addAll(
+          HighlightRangeResolver.parseDialogueRanges(
+            text,
+            ColorUtils.getDialogueHighlightColorForTheme(context),
+            fontWeight: settings.highlightBoldEnabled ? FontWeight.bold : null,
+          ),
+        );
+      }
+    } catch (error, stack) {
+      _logHighlightFailure('对话高亮', error, stack);
     }
 
+    _addCustomKeywordRanges(settings, text, ranges);
+    _addOutlineKeywordRanges(text, ranges);
+
+    // 合并本身也兜底：退化成未合并的范围列表，重叠处由渲染层按顺序覆盖
+    try {
+      return HighlightRangeResolver.mergeRanges(ranges);
+    } catch (error, stack) {
+      _logHighlightFailure('范围合并', error, stack);
+      return ranges;
+    }
+  }
+
+  /// 叠加自定义关键词高亮
+  ///
+  /// 正则词条逐个编译、逐个解析，单个词条的数据有问题只跳过这一条；字面量词条
+  /// 合并成一次前缀树扫描，命中按词条分组回填，顺序与逐条解析保持一致
+  void _addCustomKeywordRanges(
+    SettingsService settings,
+    String text,
+    List<HighlightRange> ranges,
+  ) {
     final CustomHighlightService? service = widget.customHighlightService;
-    if (service != null && service.enabled) {
-      // 字面量词条合并成一次前缀树扫描，避免词库大时把整章文本反复扫多遍
+    if (service == null || !service.enabled) return;
+    try {
+      final bool bold = settings.highlightBoldEnabled;
       final List<CustomHighlightItem> items = service.items;
-      final List<List<HighlightRange>> perItem =
-          List<List<HighlightRange>>.generate(
-            items.length,
-            (_) => <HighlightRange>[],
-          );
+      final List<List<HighlightRange>> perItem = List<List<HighlightRange>>.generate(
+        items.length,
+        (_) => <HighlightRange>[],
+      );
       final List<String> keywords = <String>[];
       final List<int> slots = <int>[];
       final List<Color> colors = <Color>[];
       for (int i = 0; i < items.length; i++) {
         final CustomHighlightItem item = items[i];
-        final Color color = ColorUtils.parseHex(item.colorHex);
-        if (item.isRegex) {
-          final RegExp? regex = CustomHighlightRegex.tryCompile(item.keyword);
-          if (regex == null) continue;
-          perItem[i] = HighlightRangeResolver.parseRegexRanges(
-            text,
-            regex,
-            color,
-          );
-        } else if (item.keyword.isNotEmpty) {
-          keywords.add(item.keyword);
-          slots.add(i);
-          colors.add(color);
+        try {
+          final Color color = ColorUtils.parseHex(item.colorHex);
+          if (item.isRegex) {
+            final RegExp? regex = CustomHighlightRegex.tryCompile(item.keyword);
+            if (regex == null) continue;
+            perItem[i] = HighlightRangeResolver.parseRegexRanges(text, regex, color);
+          } else if (item.keyword.isNotEmpty) {
+            keywords.add(item.keyword);
+            slots.add(i);
+            colors.add(color);
+          }
+        } catch (error, stack) {
+          _logHighlightFailure('关键词词条', error, stack);
         }
       }
       if (keywords.isNotEmpty) {
         final KeywordMultiMatcher matcher = KeywordMultiMatcher(keywords);
         for (final KeywordHit hit in matcher.findMatches(text)) {
-          final int index = hit.pattern;
-          perItem[slots[index]].add(
-            HighlightRange(
-              hit.start,
-              hit.end,
-              colors[index],
-              HighlightRangeResolver.customKeywordPriority,
-              fontWeight: settings.highlightBoldEnabled
-                  ? FontWeight.bold
-                  : null,
-            ),
-          );
+          // 词条下标越界说明命中缓冲与词表对不上，直接跳过这一条
+          if (hit.pattern < 0 || hit.pattern >= slots.length) continue;
+          perItem[slots[hit.pattern]].add(HighlightRange(
+            hit.start,
+            hit.end,
+            colors[hit.pattern],
+            HighlightRangeResolver.customKeywordPriority,
+            fontWeight: bold ? FontWeight.bold : null,
+          ));
         }
       }
       for (final List<HighlightRange> itemRanges in perItem) {
         if (itemRanges.isNotEmpty) ranges.addAll(itemRanges);
       }
+    } catch (error, stack) {
+      _logHighlightFailure('自定义关键词', error, stack);
     }
-
-    _addOutlineKeywordRanges(text, ranges);
-    return HighlightRangeResolver.mergeRanges(ranges);
   }
 
   /// 叠加大纲节点关键词着色
@@ -1857,56 +1871,68 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   void _addOutlineKeywordRanges(String text, List<HighlightRange> ranges) {
     final OutlineKeywordService? service = widget.outlineKeywordService;
     if (service == null) return;
-
-    final List<String> keywords = service.keywords.toList()
-      ..sort((a, b) => b.length.compareTo(a.length));
-    final List<({int start, int end})> accepted = <({int start, int end})>[];
-
-    for (final keyword in keywords) {
-      final OutlineKeywordEntry? entry = service.entryForKeyword(keyword);
-      if (entry == null) continue;
-      OutlineKeyword? binding;
-      for (final item in entry.keywords) {
-        if (item.keyword == keyword) {
-          binding = item;
-          break;
-        }
-      }
-      if (binding == null) continue;
-
-      final List<HighlightRange> matches =
-          HighlightRangeResolver.parseKeywordRanges(
+    try {
+      final List<String> keywords = service.keywords.toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+      final List<({int start, int end})> accepted = <({int start, int end})>[];
+      for (final keyword in keywords) {
+        // 逐个关键词兜底：某个节点数据有问题只丢这一个词条的关键词着色
+        try {
+          final OutlineKeywordEntry? entry = service.entryForKeyword(keyword);
+          if (entry == null) continue;
+          OutlineKeyword? binding;
+          for (final item in entry.keywords) {
+            if (item.keyword == keyword) {
+              binding = item;
+              break;
+            }
+          }
+          final OutlineKeyword? matched = binding;
+          if (matched == null) continue;
+          final Color color = matched.color;
+          final List<HighlightRange> matches =
+              HighlightRangeResolver.parseKeywordRanges(
             text,
             keyword,
-            binding.color,
+            color,
             priority: HighlightRangeResolver.outlineKeywordPriority,
           );
-      for (final match in matches) {
-        final bool overlapped = accepted.any(
-          (segment) => match.start < segment.end && match.end > segment.start,
-        );
-        if (overlapped) continue;
-        accepted.add((start: match.start, end: match.end));
-        // 阅读模式只做底色高亮，不叠加字重：分页按基础样式测量行宽，
-        // 若渲染时加粗会让关键词所在行更宽、多折一行，页面高度超过可容纳区域，
-        // 导致末行被页面底部裁掉（表现为正文被遮挡）
-        ranges.add(
-          HighlightRange(
-            match.start,
-            match.end,
-            binding.color,
-            HighlightRangeResolver.outlineKeywordPriority,
-          ),
-        );
+          for (final match in matches) {
+            final bool overlapped =
+                accepted.any((segment) => match.start < segment.end && match.end > segment.start);
+            if (overlapped) continue;
+            accepted.add((start: match.start, end: match.end));
+            ranges.add(HighlightRange(
+              match.start,
+              match.end,
+              color,
+              HighlightRangeResolver.outlineKeywordPriority,
+            ));
+          }
+        } catch (error, stack) {
+          _logHighlightFailure('大纲关键词', error, stack);
+        }
       }
+    } catch (error, stack) {
+      _logHighlightFailure('大纲关键词', error, stack);
     }
   }
 
-  /// 段首缩进前缀
+  /// 记录高亮解析失败原因
   ///
-  /// 编辑器里首行缩进有两种实现：写入两个全角空格，或由排版绘制视觉缩进。
-  /// 后者的字符不在正文中，阅读模式按同样宽度在段首补两个全角空格复现，
-  /// 保证段落外观与写作时一致。
+  /// 只进调试日志、不上面：界面上不会出现任何多余提示；带环节名与首个项目栈帧，
+  /// release 包接上 logcat 也能直接定位到具体环节
+  static void _logHighlightFailure(String stage, Object error, StackTrace stack) {
+    String location = '';
+    for (final line in stack.toString().split('\n')) {
+      if (line.contains('package:yunmeng/')) {
+        location = line.trim();
+        break;
+      }
+    }
+    debugPrint('高亮解析失败[$stage]：$error${location.isEmpty ? '' : ' @ $location'}');
+  }
+
   String get _firstLineIndent {
     final SettingsService settings = SettingsService.instance;
     if (!settings.isFirstLineIndentEnabled) return '';
