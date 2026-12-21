@@ -156,7 +156,24 @@ class HighlightTextPatch {
 ///
 /// 自定义词条与大纲关键词分支在同一帧里先后使用它，用完即弃；worker 内一次
 /// 只处理一个请求，主 isolate 的同步降级路径同样是单飞调用，不会跨帧残留。
-final List<int> _hitScratch = <int>[];
+///
+/// 用定长缓冲而不是增长列表：命中三元组按下标写入，稳态下不再为每次命中做扩容
+/// 与装箱，也不需要每帧先清空一遍。本次只读前 hitCount 条，容量涨到命中峰值
+/// 之后不再变化；扩容时匹配器会换一块更大的，这里把引用跟着换过去。
+Int32List _hitScratch = Int32List(0);
+
+/// 三段拼接一次成形
+///
+/// `head + middle + tail` 会先拼出一份「头+中段」，再把这一整段复制一遍接上后缀，
+/// 长正文等于把整章多拷了一次；缓冲先把总长算出来再各写一次，只有一次分配一次
+/// 拷贝。段为空时直接跳过，不产生多余写入。
+String _joinThree(String head, String middle, String tail) {
+  if (middle.isEmpty && tail.isEmpty) return head;
+  final StringBuffer buffer = StringBuffer(head);
+  if (middle.isNotEmpty) buffer.write(middle);
+  if (tail.isNotEmpty) buffer.write(tail);
+  return buffer.toString();
+}
 
 /// 自定义词条分桶的复用缓冲
 ///
@@ -520,9 +537,13 @@ HighlightComputeResult computeHighlightRanges(
     if (matcher != null) {
       final List<int> slots = compiled.literalSlots;
       // 命中结果直接写进复用缓冲，不再为每次命中分配 KeywordHit 对象，
-      // 也不再多一层结果列表
-      final List<int> hits = _hitScratch;
-      final int hitCount = matcher.findMatchesInto(text, hits);
+      // 也不再多一层结果列表；扩容后缓冲是新的一块，引用跟着换
+      final (Int32List hits, int hitCount) =
+          matcher.findMatchesIntoFixed(text, _hitScratch);
+      _hitScratch = hits;
+      // 字重每帧只算一次：命中密集时不必为每条命中重复一遍三元判断
+      final FontWeight? keywordWeight =
+          request.highlightBold ? FontWeight.bold : null;
       for (int h = 0; h < hitCount * 3; h += 3) {
         final int slot = slots[hits[h + 2]];
         (perItem[slot] ??= <HighlightRange>[]).add(
@@ -531,7 +552,7 @@ HighlightComputeResult computeHighlightRanges(
             hits[h + 1],
             items[slot].color,
             HighlightRangeResolver.customKeywordPriority,
-            fontWeight: request.highlightBold ? FontWeight.bold : null,
+            fontWeight: keywordWeight,
           ),
         );
       }
@@ -551,8 +572,9 @@ HighlightComputeResult computeHighlightRanges(
     if (matcher != null) {
       // 单遍扫描拿到全部命中，再按长度从长到短裁决占位：长词优先、区间互不
       // 重叠，结果与原先「每个关键词各扫一遍全文」一致，但省掉逐词全文扫描
-      final List<int> hits = _hitScratch;
-      final int hitCount = matcher.findMatchesInto(text, hits);
+      final (Int32List hits, int hitCount) =
+          matcher.findMatchesIntoFixed(text, _hitScratch);
+      _hitScratch = hits;
       // 排序键打包成单个整数：先按长度降序、长度相同按起点升序，再拿原始下标做
       // 末位打破平手，比较器里只剩一次整数比较，不必每比一次都进闭包取字段
       final int hitBase = text.length + 1;
@@ -1001,9 +1023,12 @@ void _highlightWorkerEntry(SendPort toMain) {
           : null;
       final bool foldedUsable =
           previousFolded != null && previousFolded.length == mirrored.length;
-      // 后缀为空时少拼一次：三段相加会先拼出「头+插入」，再整段复制加后缀
-      final String patched = head + payload.insertText;
-      mirrored = tail.isEmpty ? patched : patched + tail;
+      // 后缀为空时少拼一次；后缀非空时改用缓冲一次成形，别为了接后缀把「头+
+      // 插入」这整段再复制一遍
+      final String patched = tail.isEmpty
+          ? head + payload.insertText
+          : _joinThree(head, payload.insertText, tail);
+      mirrored = patched;
       mirroredRev = payload.newRev;
       mirroredValid = true;
       text = mirrored;
@@ -1013,14 +1038,18 @@ void _highlightWorkerEntry(SendPort toMain) {
         final String inserted = payload.insertText.isEmpty
             ? ''
             : HighlightRangeResolver.foldText(payload.insertText);
-        // 折叠串同样按「头+插入」「再接后缀」两段拼，后缀为空时省掉第二次复制
-        final String foldedPatched =
-            previousFoldedText.substring(0, payload.prefixLength) + inserted;
-        final String candidate = payload.suffixLength == 0
-            ? foldedPatched
-            : foldedPatched +
-                previousFoldedText.substring(
-                    previousFoldedText.length - payload.suffixLength);
+        // 折叠串同样三段拼一次成形：头尾各切一段、中间是插入段的折叠结果，省掉
+        // 「先拼头+插入、再把整段复制一遍接后缀」的第二次整串拷贝
+        final String candidate = _joinThree(
+          payload.prefixLength == 0
+              ? ''
+              : previousFoldedText.substring(0, payload.prefixLength),
+          inserted,
+          payload.suffixLength == 0
+              ? ''
+              : previousFoldedText.substring(
+                  previousFoldedText.length - payload.suffixLength),
+        );
         // 折完仍与正文等长，说明逐码元对齐，下一帧还能继续增量
         if (candidate.length == mirrored.length) {
           folded = candidate;
@@ -1271,25 +1300,27 @@ class HighlightRangeExecutor {
       final Object? textPayload;
       final HighlightComputeRequest outgoing;
       // 差分只扫到上限为止：改动点离两端都很远时，扫完整章换来的那点传输节省
-      // 抵不过主线程的扫描开销，直接按全量发更划算
+      // 抵不过主线程的扫描开销，因此扫描本身有上限。
       final int prefix = _mirrorValid
           ? _commonPrefixLength(_mirrorText, request.text, _maxMirrorScan)
           : 0;
       final int suffix = _mirrorValid
           ? _commonSuffixLength(_mirrorText, request.text, prefix, _maxMirrorScan)
           : 0;
-      final bool scanExceeded =
-          prefix >= _maxMirrorScan || suffix >= _maxMirrorScan;
-      if (_mirrorValid && !scanExceeded) {
+      // 扫到上限也不能白扫：已确认相同的头尾本身就是合法锚点，补丁并不要求前后
+      // 缀最长。只要改动段比全文明显短，照样走增量，省下整章跨 isolate 的那次拷
+      // 贝；原先一律退回全量，等于把刚付过的扫描白扔掉，长章正文每帧还要整章发
+      // 一遍。改动段接近全文时仍退回全量：那种情况下拼接的开销已经抵掉省下的传输。
+      final int textLength = request.text.length;
+      final int insertLength = textLength - prefix - suffix;
+      final bool patchWins = insertLength * 4 <= textLength * 3;
+      if (_mirrorValid && patchWins) {
         textPayload = HighlightTextPatch(
           baseRev: _mirrorRev,
           newRev: textRev,
           prefixLength: prefix,
           suffixLength: suffix,
-          insertText: request.text.substring(
-            prefix,
-            request.text.length - suffix,
-          ),
+          insertText: request.text.substring(prefix, textLength - suffix),
         );
         outgoing = request.withoutText;
       } else {

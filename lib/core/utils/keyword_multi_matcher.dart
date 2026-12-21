@@ -95,6 +95,12 @@ class KeywordMultiMatcher {
   /// [findMatches] 用的复用缓冲（起点、终点、词条下标三元组）
   final List<int> _matchScratch = <int>[];
 
+  /// 定长命中缓冲起步容量（int32 槽位数）
+  ///
+  /// 一次给到上千条命中的余量：常见章节的命中数远低于这个量级，起步之后基本
+  /// 不会再触发扩容；真遇到密集命中再按倍数翻，不预留夸张的常驻内存。
+  static const int _minFixedHitSlots = 3 * 1024;
+
   List<KeywordHit> findMatches(String text) {
     final int hitCount = findMatchesInto(text, _matchScratch);
     if (hitCount == 0) return const <KeywordHit>[];
@@ -112,8 +118,39 @@ class KeywordMultiMatcher {
   /// 密集命中时要扔掉成百上千个短命对象；改成写进调用方提供的可复用缓冲后，
   /// 这条路径只剩三次 `add`。返回条数而不是列表长度，是为了让调用方拿到的
   /// 三元组个数与 [out] 里可能残留的旧内容区分开。
-  int findMatchesInto(String text, List<int> out) {
-    out.clear();
+  int findMatchesInto(String text, List<int> out) => _scan(text, null, out);
+
+  /// 把命中写进调用方提供的定长缓冲，返回实际使用的缓冲与命中条数
+  ///
+  /// 渲染热路径每帧都要取一次命中结果，写增长列表时每次 `add` 都要做边界检查，
+  /// 命中密集还要为扩容把已写内容整段搬一遍。改成按下标写定长缓冲后，稳态下
+  /// 每条命中只剩三次赋值，缓冲还能跨帧复用。
+  ///
+  /// 容量不够时按倍数换一块更大的重扫一遍：扩容次数与命中峰值同阶，涨到峰值
+  /// 之后不再发生。重扫只写前若干项，上一次的残留不会被读到。返回缓冲是因为
+  /// 扩容后是新的一块，调用方要把引用换过去。
+  (Int32List buffer, int count) findMatchesIntoFixed(
+    String text,
+    Int32List out,
+  ) {
+    // 起步容量不够时先换一块整的：否则第一次扫描写第一条命中就要溢出重来，
+    // 白扫一遍。换过之后只要命中数不涨，这条路径不再分配
+    Int32List buffer =
+        out.length < _minFixedHitSlots ? Int32List(_minFixedHitSlots) : out;
+    while (true) {
+      final int count = _scan(text, buffer, null);
+      if (count >= 0) return (buffer, count);
+      buffer = Int32List(buffer.length * 2);
+    }
+  }
+
+  /// 一次扫描的公共实现，命中三元组写进定长缓冲或增长列表
+  ///
+  /// [fixed] 与 [growable] 二选一：写定长缓冲时容量不足立刻返回 -1，交调用方
+  /// 扩容后重扫；写增长列表时直接追加。两种目标的差别只在写入那一步，扫描与
+  /// 去重规则仍是同一份，不会出现两套口径。
+  int _scan(String text, Int32List? fixed, List<int>? growable) {
+    growable?.clear();
     final int textLength = text.length;
     if (_keywords.isEmpty || textLength == 0) return 0;
     // 记录每个关键词上一次命中的结束位置，保证同一关键词不重叠
@@ -126,6 +163,11 @@ class KeywordMultiMatcher {
       _lastEnd = lastEnd;
     }
     final List<Uint32List?> rootBlocks = _rootBlocks;
+    final Int32List? buffer = fixed;
+    final List<int>? list = growable;
+    final int capacity = buffer == null ? 0 : buffer.length;
+    // 定长缓冲的写指针；写增长列表时用不到
+    int write = 0;
     for (int start = 0; start < textLength; start++) {
       // 首字符先查根节点的分块表：绝大多数起点在这一步就被排除，省掉整条
       // 前缀树路径上的哈希查询
@@ -142,9 +184,17 @@ class KeywordMultiMatcher {
           for (final int pattern in outs) {
             if (lastEnd[pattern] > start) continue;
             lastEnd[pattern] = end;
-            out.add(start);
-            out.add(end);
-            out.add(pattern);
+            if (buffer == null) {
+              final List<int> target = list!;
+              target.add(start);
+              target.add(end);
+              target.add(pattern);
+            } else {
+              if (write + 3 > capacity) return -1;
+              buffer[write++] = start;
+              buffer[write++] = end;
+              buffer[write++] = pattern;
+            }
           }
         }
         i++;
@@ -154,7 +204,7 @@ class KeywordMultiMatcher {
         node = next;
       }
     }
-    return out.length ~/ 3;
+    return buffer == null ? list!.length ~/ 3 : write ~/ 3;
   }
 }
 
