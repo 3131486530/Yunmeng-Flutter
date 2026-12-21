@@ -186,14 +186,19 @@ final List<List<HighlightRange>?> _perItemScratch = <List<HighlightRange>?>[];
 ///
 /// 排序键按命中数铺一层，正文改一个字就重来一遍；复用后只调整长度，不再每帧
 /// 分配一块新表。排序只作用于前 hitCount 项。
+///
+/// 这张表留增长列表：键是按「长度权重、起点、下标」拼出来的大整数，正文长几万
+/// 时已经超出 32 位，塞不进 [Int32List]；而 sort 作用于整张表，表长必须恰好
+/// 等于本帧键数，也没法直接换成定长块。
 final List<int> _outlineHitOrder = <int>[];
 
 /// 大纲已接受区间的复用缓冲
 ///
-/// 与 [_outlineHitOrder] 一样按命中数铺容量，本次解析只读写前 acceptedCount 项，
-/// 旧内容不会被读到。
-final List<int> _outlineAcceptedStarts = <int>[];
-final List<int> _outlineAcceptedEnds = <int>[];
+/// 本次解析只读写前 acceptedCount 项，旧内容不会被读到，因此不需要把表长撑到
+/// 本帧条数：换成定长 [Int32List]、按命中数换块即可，端点最大就是正文长度，
+/// 装得下。原先用增长列表还要为「长度对齐」把表长反复改到本帧条数。
+Int32List _outlineAcceptedStarts = Int32List(0);
+Int32List _outlineAcceptedEnds = Int32List(0);
 
 /// 出向回包打包的复用缓冲
 ///
@@ -599,14 +604,16 @@ HighlightComputeResult computeHighlightRanges(
       // 容量按命中数一次铺好，配合手写后移：原先用 growable 列表逐条 insert，
       // 每接受一条都要右移一段并为扩容再搬一遍，命中分散在全章时会退化成平方
       // 级搬移；定长缓冲把这两笔开销都省掉，缓冲本身还能跨帧复用
-      final List<int> acceptedStarts = _outlineAcceptedStarts;
-      final List<int> acceptedEnds = _outlineAcceptedEnds;
-      if (acceptedStarts.length < hitCount) {
-        acceptedStarts.length = hitCount;
-      }
-      if (acceptedEnds.length < hitCount) {
-        acceptedEnds.length = hitCount;
-      }
+      final Int32List acceptedStarts = HighlightRangeResolver.grownInt32Buffer(
+        _outlineAcceptedStarts,
+        hitCount,
+      );
+      _outlineAcceptedStarts = acceptedStarts;
+      final Int32List acceptedEnds = HighlightRangeResolver.grownInt32Buffer(
+        _outlineAcceptedEnds,
+        hitCount,
+      );
+      _outlineAcceptedEnds = acceptedEnds;
       int acceptedCount = 0;
       for (int hi = 0; hi < hitCount; hi++) {
         final int offset = (hitOrder[hi] % hitCount) * 3;

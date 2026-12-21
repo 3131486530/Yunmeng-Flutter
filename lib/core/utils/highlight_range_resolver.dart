@@ -100,7 +100,10 @@ class HighlightRangeResolver {
   /// 用定长 [Int32List] 而不是增长列表：按下标写入省掉每次写入的边界检查与
   /// 扩容搬运，也不会留下读到时才暴露的空槽。容量按倍数涨到命中峰值之后不再
   /// 变化，稳态下这条路径一次分配都没有。
-  static Int32List _grownTo(Int32List buffer, int need) {
+  ///
+  /// 对外开放是因为 worker 侧的复用缓冲要的是同一套容量策略：两边各写一遍迟早
+  /// 走样，起步量、翻倍规则与「够用不换块」都在这里定。
+  static Int32List grownInt32Buffer(Int32List buffer, int need) {
     if (buffer.length >= need) return buffer;
     int capacity = buffer.length < _minScratchSlots
         ? _minScratchSlots
@@ -116,19 +119,32 @@ class HighlightRangeResolver {
   /// worker 内一次只解析一个请求，主 isolate 的同步降级路径同样是单飞调用，
   /// 因此这几张表可以跨帧复用；正文每输入一个字都要走一次范围合并，省掉每帧
   /// 六七个定长列表的分配与清零。
+  ///
+  /// 起点与终点两张表保留增长列表：排序键是「起点左移后拼下标」的大整数，可能
+  /// 超出 32 位，只能留在 64 位的 List<int> 里；而 sort 作用在整张表上，表长必须
+  /// 恰好等于本帧条数，定长块反而要另找一种排序办法。
   static final List<int> _mergeByStart = <int>[];
 
   /// mergeRanges 复用的终点排序表
   static final List<int> _mergeByEnd = <int>[];
 
   /// mergeRanges 复用的边界点表
-  static final List<int> _mergePoints = <int>[];
+  ///
+  /// 只按下标写前 pointCount 项、条数单独记，换成定长 [Int32List] 后不必再把
+  /// 表长撑到上限，也不会留下读到时才暴露的空槽。
+  static Int32List _mergePoints = Int32List(0);
 
   /// mergeRanges 复用的活动标记表（等于本帧标记即表示在活动集合里）
-  static final List<int> _mergeActiveStamp = <int>[];
+  ///
+  /// 换块后新块全 0，而帧标记从 0 起只增不回退，因此换块本身就等于一次清零，
+  /// 不必再补一遍 0。
+  static Int32List _mergeActiveStamp = Int32List(0);
 
   /// mergeRanges 复用的活动表位置表
-  static final List<int> _mergeActiveSlot = <int>[];
+  ///
+  /// 每次把范围登记进活动集合时都会同时写上它在活动表里的槽位，所以换块丢掉的
+  /// 旧值不会被读到。
+  static Int32List _mergeActiveSlot = Int32List(0);
 
   /// mergeRanges 复用的活动集合
   static final List<int> _mergeActiveList = <int>[];
@@ -297,7 +313,8 @@ class HighlightRangeResolver {
     // 词长做一次稳定分桶，就等价于「词长降序、起点升序、原始顺序升序」的全序。
     // 分桶只走三遍线性扫描，省掉每帧一个下标数组分配与 O(k log k) 次比较器
     // 回调；命中词长表、桶起点表与名次表都跨帧复用
-    final Int32List hitLengths = _grownTo(_sensitiveLengthScratch, hitCount);
+    final Int32List hitLengths =
+        grownInt32Buffer(_sensitiveLengthScratch, hitCount);
     _sensitiveLengthScratch = hitLengths;
     int maxHitLength = 0;
     for (int i = 0; i < hitCount; i++) {
@@ -305,10 +322,10 @@ class HighlightRangeResolver {
       hitLengths[i] = wordLength;
       if (wordLength > maxHitLength) maxHitLength = wordLength;
     }
-    Int32List order = _grownTo(_sensitiveOrderScratch, hitCount);
+    Int32List order = grownInt32Buffer(_sensitiveOrderScratch, hitCount);
     _sensitiveOrderScratch = order;
     if (maxHitLength <= _sensitiveBucketLimit) {
-      final Int32List bucketStart = _grownTo(
+      final Int32List bucketStart = grownInt32Buffer(
         _sensitiveBucketScratch,
         maxHitLength + 1,
       );
@@ -498,9 +515,8 @@ class HighlightRangeResolver {
     // 边界点由两串本就排好序的起点、终点归并去重得到：原先要把 2n 个偏移量
     // 摊平再整体排序，等于多排了一倍的元素。边界点直接写进复用表，不再为了
     // 裁掉尾巴整段拷一份新列表
-    final List<int> pointBuffer = _mergePoints;
-    final int pointLimit = count * 2;
-    if (pointBuffer.length < pointLimit) pointBuffer.length = pointLimit;
+    final Int32List pointBuffer = grownInt32Buffer(_mergePoints, count * 2);
+    _mergePoints = pointBuffer;
     int pointCount = 0;
     int leftCursor = 0;
     int rightCursor = 0;
@@ -535,12 +551,17 @@ class HighlightRangeResolver {
     }
 
     // 活动集合用帧标记代替布尔表：标记每次调用只加一、不清零，原先每帧要给整张
-    // 活动表填一遍 false，范围越多越费
+    // 活动表填一遍 false，范围越多越费。标记现在存在 32 位定长表里，涨到上限
+    // 先把表整块丢掉再从头计数，免得截断后与旧标记撞成同一个值
+    if (_mergeStamp >= 0x7FFFFFFF) {
+      _mergeStamp = 0;
+      _mergeActiveStamp = Int32List(0);
+    }
     final int stamp = ++_mergeStamp;
-    final List<int> activeStamp = _mergeActiveStamp;
-    if (activeStamp.length < count) activeStamp.length = count;
-    final List<int> activeSlot = _mergeActiveSlot;
-    if (activeSlot.length < count) activeSlot.length = count;
+    final Int32List activeStamp = grownInt32Buffer(_mergeActiveStamp, count);
+    _mergeActiveStamp = activeStamp;
+    final Int32List activeSlot = grownInt32Buffer(_mergeActiveSlot, count);
+    _mergeActiveSlot = activeSlot;
     final List<int> activeList = _mergeActiveList..clear();
     int startCursor = 0;
     int endCursor = 0;
