@@ -197,29 +197,70 @@ class _CompiledRules {
 /// 规则缓存最多保留的份数
 const int _rulesCacheLimit = 8;
 
-final Map<String, _CompiledRules> _rulesCache = <String, _CompiledRules>{};
+final Map<_RulesKey, _CompiledRules> _rulesCache = <_RulesKey, _CompiledRules>{};
 
 /// 规则缓存键
 ///
 /// 配置签名覆盖了各开关与词库修订号，但大纲关键词的配色不进签名；这里把当前
-/// 是否按着控制键、以及大纲配色指纹一并拼进来，避免换了配色仍命中旧缓存。
-String _rulesKeyOf(HighlightComputeRequest request) {
-  final StringBuffer buffer = StringBuffer(request.ctrlPressed ? '1' : '0')
-    ..write('|')
-    ..write(request.signature);
-  // 不按控制键时大纲关键词不参与编译、配色也进不了缓存内容，键里不必再逐个
-  // 拼配色：正文每输入一个字都要拼一次键，省掉每帧一遍配色码的字符串追加
-  if (request.ctrlPressed) {
-    for (final Color color in request.outlineColors) {
-      buffer.write('|');
-      buffer.write(color.toARGB32());
+/// 是否按着控制键、以及大纲配色一并带上，避免换了配色仍命中旧缓存。
+///
+/// 键是值对象而不是拼接出来的字符串：正文每输入一个字都要取一次键，签名一长，
+/// 拼接就是一条按码元整段复制的临时串，还要为它算一遍字符串哈希。值对象只持有
+/// 各要素的引用，不按控制键时连配色都不看。
+class _RulesKey {
+  const _RulesKey(this.signature, this.ctrlPressed, this.outlineColorCodes);
+
+  /// 请求自带的配置指纹（各开关与词库修订号）
+  final String signature;
+
+  /// 是否按着控制键：决定大纲关键词是否参与编译
+  final bool ctrlPressed;
+
+  /// 大纲配色 ARGB，按关键词顺序；不按控制键时为空
+  final List<int> outlineColorCodes;
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! _RulesKey) return false;
+    if (other.ctrlPressed != ctrlPressed) return false;
+    if (other.signature != signature) return false;
+    final List<int> mine = outlineColorCodes;
+    final List<int> theirs = other.outlineColorCodes;
+    if (identical(mine, theirs)) return true;
+    final int length = mine.length;
+    if (length != theirs.length) return false;
+    for (int i = 0; i < length; i++) {
+      if (mine[i] != theirs[i]) return false;
     }
+    return true;
   }
-  return buffer.toString();
+
+  @override
+  int get hashCode {
+    // 不按控制键时配色不进键，哈希也不该为它算一遍
+    if (!ctrlPressed) return Object.hash(signature, false);
+    return Object.hash(signature, true, Object.hashAll(outlineColorCodes));
+  }
+}
+
+/// 从请求取出缓存键
+_RulesKey _rulesKeyOf(HighlightComputeRequest request) {
+  // 不按控制键时大纲关键词不参与编译、配色也进不了缓存内容，键里不必再逐个
+  // 转配色：正文每输入一个字都要取一次键，省掉每帧一遍配色码的转换与比较
+  if (!request.ctrlPressed) {
+    return _RulesKey(request.signature, false, const <int>[]);
+  }
+  final List<Color> colors = request.outlineColors;
+  final List<int> codes = List<int>.filled(colors.length, 0);
+  for (int i = 0; i < colors.length; i++) {
+    codes[i] = colors[i].toARGB32();
+  }
+  return _RulesKey(request.signature, true, codes);
 }
 
 _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
-  final String key = _rulesKeyOf(request);
+  final _RulesKey key = _rulesKeyOf(request);
   final _CompiledRules? cached = _rulesCache[key];
   if (cached != null) return cached;
 
@@ -351,7 +392,9 @@ List<int> lineStartsWithHint(String text, HighlightLineStartsHint hint) {
   final int delta = text.length - oldLength;
   // 改动点之前（含正好落在改动点上的）行首原样保留
   final int keep = _lastLineStartAtOrBefore(previous, prefix);
-  final List<int> starts = List<int>.of(previous.take(keep));
+  // sublist 一次分配到目标长度再整段复制；List.of 套 take 拿到的是惰性可迭代，
+  // 只能逐元素追加，growable 列表还要一路扩容
+  final List<int> starts = previous.sublist(0, keep);
   // 插入段里出现的换行全是新的行首
   final int limit = prefix + insertLength;
   int cursor = prefix;
@@ -478,15 +521,14 @@ HighlightComputeResult computeHighlightRanges(
       // 排序键打包成单个整数：先按长度降序、长度相同按起点升序，再拿原始下标做
       // 末位打破平手，比较器里只剩一次整数比较，不必每比一次都进闭包取字段
       final int hitBase = text.length + 1;
-      final List<int> hitOrder = List<int>.generate(
-        hitCount,
-        (int i) {
-          final int offset = i * 3;
-          final int weight = hitBase - (hits[offset + 1] - hits[offset]);
-          return (weight * hitBase + hits[offset]) * hitCount + i;
-        },
-        growable: false,
-      )..sort();
+      // 预分配后直接按下标写值，不再经 generate 的闭包逐条回调
+      final List<int> hitOrder = List<int>.filled(hitCount, 0);
+      for (int i = 0; i < hitCount; i++) {
+        final int offset = i * 3;
+        final int weight = hitBase - (hits[offset + 1] - hits[offset]);
+        hitOrder[i] = (weight * hitBase + hits[offset]) * hitCount + i;
+      }
+      hitOrder.sort();
       final List<Color> colors = compiled.outlineColors;
       // keywords 的 getter 每次调用都会新建一层只读包装，循环外取一次
       final List<String> keywords = matcher.keywords;
@@ -889,7 +931,9 @@ void _highlightWorkerEntry(SendPort toMain) {
           foldedRev == payload.baseRev ? folded : null;
       final bool foldedUsable =
           previousFolded != null && previousFolded.length == mirrored.length;
-      mirrored = head + payload.insertText + tail;
+      // 后缀为空时少拼一次：三段相加会先拼出「头+插入」，再整段复制加后缀
+      final String patched = head + payload.insertText;
+      mirrored = tail.isEmpty ? patched : patched + tail;
       mirroredRev = payload.newRev;
       mirroredValid = true;
       text = mirrored;
@@ -899,13 +943,14 @@ void _highlightWorkerEntry(SendPort toMain) {
         final String inserted = payload.insertText.isEmpty
             ? ''
             : HighlightRangeResolver.foldText(payload.insertText);
-        final String candidate =
-            previousFoldedText.substring(0, payload.prefixLength) +
-                inserted +
-                (payload.suffixLength == 0
-                    ? ''
-                    : previousFoldedText.substring(
-                        previousFoldedText.length - payload.suffixLength));
+        // 折叠串同样按「头+插入」「再接后缀」两段拼，后缀为空时省掉第二次复制
+        final String foldedPatched =
+            previousFoldedText.substring(0, payload.prefixLength) + inserted;
+        final String candidate = payload.suffixLength == 0
+            ? foldedPatched
+            : foldedPatched +
+                previousFoldedText.substring(
+                    previousFoldedText.length - payload.suffixLength);
         // 折完仍与正文等长，说明逐码元对齐，下一帧还能继续增量
         if (candidate.length == mirrored.length) {
           folded = candidate;
