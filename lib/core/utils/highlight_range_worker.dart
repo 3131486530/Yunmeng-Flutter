@@ -304,9 +304,17 @@ HighlightComputeResult computeHighlightRanges(HighlightComputeRequest request) {
 void _highlightWorkerEntry(SendPort toMain) {
   final ReceivePort port = ReceivePort();
   toMain.send(port.sendPort);
+  // 主线程已放弃的序号水位：消息排队期间正文又被改过，这条结果已经没人要，
+  // 直接跳过，把时间让给最新的那次请求
+  int dropBelow = 0;
   port.listen((dynamic message) {
     if (message is! List || message.length < 2) return;
+    if (message.length > 2 && message[2] is int) {
+      final int hint = message[2] as int;
+      if (hint > dropBelow) dropBelow = hint;
+    }
     final int seq = message[0] as int;
+    if (seq < dropBelow) return;
     final HighlightComputeRequest request =
         message[1] as HighlightComputeRequest;
     try {
@@ -390,8 +398,20 @@ class HighlightRangeExecutor {
   /// 退出通知的标记值，用来与错误通知（[错误, 堆栈] 两元列表）区分
   static const String _exitSignal = 'highlight-worker-exit';
 
-  /// 最近一次成功解析的耗时（三次滑动平均），超时按它留余量
-  Duration _recentCost = Duration.zero;
+  /// 按正文长度分桶记录的实测耗时（同桶内三次滑动平均），超时按它留余量
+  ///
+  /// 只留一个全局值的话，几十万字的章节会把短文本的超时一起抬到上限，
+  /// worker 真卡住时小请求也要干等很久；分桶之后互不牵连。
+  final Map<int, Duration> _costByBucket = <int, Duration>{};
+
+  /// 耗时桶最多保留几个，超出只留最新的一个，避免无限增长
+  static const int _maxCostBuckets = 24;
+
+  /// 生命周期通知的订阅，主动收 worker 前要先断掉
+  StreamSubscription<dynamic>? _lifecycleSub;
+
+  /// spawn 本身失败，区别于并发启动过程中等到的「未就绪」
+  bool _startFailed = false;
 
   final Map<int, Completer<HighlightComputeResult>> _pending =
       <int, Completer<HighlightComputeResult>>{};
@@ -406,7 +426,7 @@ class HighlightRangeExecutor {
       await _ensureStarted();
     } catch (_) {
       // 起不来就当后台解析不可用，后面的请求直接走主线程
-      _unavailable = true;
+      if (_startFailed) _unavailable = true;
     }
   }
 
@@ -415,14 +435,15 @@ class HighlightRangeExecutor {
     HighlightComputeRequest request,
   ) async {
     if (_unavailable) return computeHighlightRanges(request);
-    // 只有「启动失败」才说明 worker 真的用不了；单次计算超时只是这一次慢，
-    // 不能据此把整个会话的高亮永久退回主 isolate——长章节每次输入都在主线程
-    // 解析全文，正是后台解析要避免的卡顿。
+    // 单次超时只是这一次慢，不能据此把整个会话的高亮永久退回主 isolate——
+    // 长章节每次输入都在主线程解析全文，正是后台解析要避免的卡顿。
     final SendPort port;
     try {
       port = await _ensureStarted();
     } catch (_) {
-      _unavailable = true;
+      // 只有 spawn 真失败才算 worker 用不了；并发启动时等到的「未就绪」只是
+      // 这一轮没赶上，下一次会重新起，不能据此把整个会话的高亮退回主线程
+      if (_startFailed) _unavailable = true;
       return computeHighlightRanges(request);
     }
     final int seq = ++_seq;
@@ -431,17 +452,20 @@ class HighlightRangeExecutor {
       final Completer<HighlightComputeResult> completer =
           Completer<HighlightComputeResult>();
       _pending[seq] = completer;
-      port.send(<Object>[seq, request]);
-      final HighlightComputeResult result = await completer.future.timeout(
-        _timeoutFor(request.text.length),
-      );
+      // 第三位是作废水位：比本序号更早的请求主线程都已放弃，worker 不必再算，
+      // 免得过期请求占着 worker 把后面的请求一起拖到超时
+      port.send(<Object>[seq, request, seq - 1]);
+      final Duration budget = _timeoutFor(request.text.length);
+      final HighlightComputeResult result =
+          await completer.future.timeout(budget);
       _consecutiveFailures = 0;
       _consecutiveTimeouts = 0;
       stopwatch.stop();
-      _rememberCost(stopwatch.elapsed);
+      _rememberCost(request.text.length, stopwatch.elapsed);
       return result;
     } on TimeoutException {
       // 超时时后台任务还在跑、占着 worker，连续几次说明它卡住了，杀掉重起
+      _noteTimeout(request.text.length, _timeoutFor(request.text.length));
       _consecutiveTimeouts++;
       if (_consecutiveTimeouts >= _maxConsecutiveTimeouts) {
         _consecutiveTimeouts = 0;
@@ -459,23 +483,50 @@ class HighlightRangeExecutor {
     }
   }
 
-  /// 记下本次耗时，三次滑动平均；首次直接采用
-  void _rememberCost(Duration cost) {
+  /// 正文字数落在哪个耗时桶
+  int _bucketOf(int chars) {
+    final int buckets = chars ~/ _charsPerExtraSecond;
+    return buckets > _maxCostBuckets ? _maxCostBuckets : buckets;
+  }
+
+  /// 记下本次耗时，同桶内三次滑动平均；首次直接采用
+  void _rememberCost(int chars, Duration cost) {
     if (cost <= Duration.zero) return;
-    final Duration previous = _recentCost;
-    _recentCost = previous == Duration.zero
+    final int bucket = _bucketOf(chars);
+    final Duration? previous = _costByBucket[bucket];
+    _costByBucket[bucket] = previous == null
         ? cost
         : Duration(
             microseconds:
                 (previous.inMicroseconds * 2 + cost.inMicroseconds) ~/ 3,
           );
+    if (_costByBucket.length > _maxCostBuckets) _trimCostBuckets(bucket);
   }
 
-  /// 按正文字数给超时：基础值 + 长度加成，再与最近实测耗时取大
+  /// 超时说明这段正文不止这点时间：把同桶下限抬到本次预算的一半，后面同长度
+  /// 的请求才拿得到更大预算，不至于一次慢就次次超时；只抬同桶，短文本不受牵
+  /// 连，worker 真卡住时也不会让小请求陪着干等。
+  void _noteTimeout(int chars, Duration budget) {
+    final int bucket = _bucketOf(chars);
+    final Duration floor = Duration(microseconds: budget.inMicroseconds ~/ 2);
+    final Duration? previous = _costByBucket[bucket];
+    if (previous == null || floor > previous) _costByBucket[bucket] = floor;
+    if (_costByBucket.length > _maxCostBuckets) _trimCostBuckets(bucket);
+  }
+
+  /// 桶数超限时只留刚更新的这个，宁可少记几次也别一直扩容
+  void _trimCostBuckets(int keep) {
+    final Duration? kept = _costByBucket[keep];
+    _costByBucket.clear();
+    if (kept != null) _costByBucket[keep] = kept;
+  }
+
+  /// 按正文字数给超时：基础值 + 长度加成，再与同长度实测耗时取大
   Duration _timeoutFor(int chars) {
     final Duration bySize =
         _baseTimeout + Duration(seconds: chars ~/ _charsPerExtraSecond);
-    final Duration byCost = _recentCost * 3;
+    final Duration? recent = _costByBucket[_bucketOf(chars)];
+    final Duration byCost = recent == null ? Duration.zero : recent * 3;
     Duration timeout = byCost > bySize ? byCost : bySize;
     if (timeout > _maxTimeout) timeout = _maxTimeout;
     return timeout;
@@ -515,9 +566,11 @@ class HighlightRangeExecutor {
     } catch (_) {
       receivePort.close();
       lifecyclePort.close();
+      _startFailed = true;
       rethrow;
     }
     _workerDown = false;
+    _startFailed = false;
     _receivePort = receivePort;
     _lifecyclePort = lifecyclePort;
     _isolate = isolate;
@@ -525,7 +578,7 @@ class HighlightRangeExecutor {
     // 每个请求都要干等到超时才降级，输入一卡一大片
     isolate.addErrorListener(lifecyclePort.sendPort);
     isolate.addOnExitListener(lifecyclePort.sendPort, response: _exitSignal);
-    lifecyclePort.listen(_onWorkerDown);
+    _lifecycleSub = lifecyclePort.listen(_onWorkerDown);
 
     final Completer<SendPort> handshake = Completer<SendPort>();
     receivePort.listen((dynamic message) {
@@ -539,8 +592,11 @@ class HighlightRangeExecutor {
     try {
       port = await handshake.future.timeout(const Duration(seconds: 5));
     } catch (_) {
-      // 握手超时说明这个 worker 已经不可信，直接收掉，下次重新起
+      // 握手超时说明这个 worker 已经不可信，直接收掉，下次重新起；
+      // 端口一并关掉，否则每次握手失败都会留下一个永远收不到消息的空端口
+      _startFailed = true;
       _killWorker();
+      _releasePorts();
       rethrow;
     }
     _sendPort = port;
@@ -553,12 +609,8 @@ class HighlightRangeExecutor {
     if (message is List && message.isNotEmpty) {
       debugPrint('高亮 worker 异常退出: ${message.first}');
     }
-    _receivePort?.close();
-    _receivePort = null;
-    final ReceivePort? lifecycle = _lifecyclePort;
-    _lifecyclePort = null;
     // 在自己的监听回调里关自己，等这一轮事件处理完再关，别丢后面的通知
-    if (lifecycle != null) scheduleMicrotask(lifecycle.close);
+    _releasePorts();
     _isolate = null;
     _sendPort = null;
     _starting = null;
@@ -573,8 +625,29 @@ class HighlightRangeExecutor {
     if (_restarts > _maxRestarts) _unavailable = true;
   }
 
+  /// 断开生命周期通知；主动收 worker 时用
+  void _silenceWorker() {
+    final StreamSubscription<dynamic>? sub = _lifecycleSub;
+    _lifecycleSub = null;
+    if (sub != null) unawaited(sub.cancel());
+  }
+
+  /// 收掉业务端口与生命周期端口
+  void _releasePorts() {
+    _silenceWorker();
+    _receivePort?.close();
+    _receivePort = null;
+    final ReceivePort? lifecycle = _lifecyclePort;
+    _lifecyclePort = null;
+    if (lifecycle != null) scheduleMicrotask(lifecycle.close);
+  }
+
   /// 主动收掉当前 worker（超时判定卡死，或启动超时）
   void _killWorker() {
+    // 先断退出通知再 kill：kill 之后 isolate 仍会往 lifecyclePort 发退出事件，
+    // 监听还挂着的话，主动重启会被记成一次崩溃并累加重启计数，几次超时重启
+    // 就能把后台解析永久关掉，正好是超时判定最该避免的后果
+    _silenceWorker();
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
     _sendPort = null;
@@ -585,11 +658,7 @@ class HighlightRangeExecutor {
   /// 卡死后的重启：杀掉并结算在飞请求，下一次请求会重新 spawn
   void _restart() {
     _killWorker();
-    _receivePort?.close();
-    _receivePort = null;
-    final ReceivePort? lifecycle = _lifecyclePort;
-    _lifecyclePort = null;
-    if (lifecycle != null) scheduleMicrotask(lifecycle.close);
+    _releasePorts();
     _failPending(StateError('高亮 worker 已重启'));
   }
 
@@ -630,16 +699,13 @@ class HighlightRangeExecutor {
   /// 释放全局 worker（目前只在测试中需要）
   void dispose() {
     _killWorker();
-    _receivePort?.close();
-    _receivePort = null;
-    final ReceivePort? lifecycle = _lifecyclePort;
-    _lifecyclePort = null;
-    if (lifecycle != null) scheduleMicrotask(lifecycle.close);
+    _releasePorts();
     _consecutiveFailures = 0;
     _consecutiveTimeouts = 0;
     _restarts = 0;
     _restartAt = null;
-    _recentCost = Duration.zero;
+    _startFailed = false;
+    _costByBucket.clear();
     _failPending(StateError('高亮 worker 已释放'));
   }
 }
