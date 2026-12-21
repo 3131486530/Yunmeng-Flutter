@@ -66,6 +66,24 @@ class HighlightRangeResolver {
   /// 若将来改成并发调用，必须改为按调用隔离缓冲。
   static final List<int> _sensitiveScratch = <int>[];
 
+  /// 敏感词命中排序用的命中词长表
+  ///
+  /// 与 [_sensitiveScratch] 同生命周期跨帧复用：每帧只按命中条数填前若干项，
+  /// 正文里命中多少条都不新分配数组。
+  static final List<int> _sensitiveLengthScratch = <int>[];
+
+  /// 敏感词命中排序用的桶起点表（下标即词长）
+  static final List<int> _sensitiveBucketScratch = <int>[];
+
+  /// 敏感词命中排序用的名次表
+  static final List<int> _sensitiveOrderScratch = <int>[];
+
+  /// 分桶排序允许的最大词长
+  ///
+  /// 桶表按最长命中词撑开，正文里若真出现超长词条（整句当敏感词），分桶反而
+  /// 比比较器排序更费，超过这个长度就退回比较器排序。
+  static const int _sensitiveBucketLimit = 1024;
+
   /// 对话高亮优先级（最低）
   static const int dialoguePriority = 0;
 
@@ -101,13 +119,14 @@ class HighlightRangeResolver {
   /// 解析文本中的对话范围
   ///
   /// 遍历所有引号对，找出成对包裹的起止位置；未闭合的引号会被跳过。
-  static List<HighlightRange> parseDialogueRanges(
+  /// 命中直接追加到 [out]，不再先攒一份临时列表再由调用方整段拷一遍。
+  static void parseDialogueRangesInto(
+    List<HighlightRange> out,
     String text,
     Color color, {
     int priority = dialoguePriority,
     FontWeight? fontWeight,
   }) {
-    final List<HighlightRange> ranges = [];
     for (final (String open, String close) in quotePairs) {
       int searchStart = 0;
       while (searchStart < text.length) {
@@ -120,7 +139,7 @@ class HighlightRangeResolver {
           // 有大量未闭合引号时退化成 O(n²)，这里直接整对放弃
           break;
         }
-        ranges.add(HighlightRange(
+        out.add(HighlightRange(
           openIndex,
           closeIndex + close.length,
           color,
@@ -130,6 +149,26 @@ class HighlightRangeResolver {
         searchStart = closeIndex + close.length;
       }
     }
+  }
+
+  /// 解析文本中的对话范围
+  ///
+  /// 需要一份独立结果时用这个重载；解析过程与 [parseDialogueRangesInto] 完全
+  /// 一致，逐项结果相同。
+  static List<HighlightRange> parseDialogueRanges(
+    String text,
+    Color color, {
+    int priority = dialoguePriority,
+    FontWeight? fontWeight,
+  }) {
+    final List<HighlightRange> ranges = <HighlightRange>[];
+    parseDialogueRangesInto(
+      ranges,
+      text,
+      color,
+      priority: priority,
+      fontWeight: fontWeight,
+    );
     return ranges;
   }
 
@@ -175,14 +214,16 @@ class HighlightRangeResolver {
   /// 词库未变时调用方可缓存 [matcher]，避免每敲一个字都重建一次前缀树。
   /// [foldedText] 是调用方已经折好的等价串（与 [text] 逐码元对齐、长度相同）；
   /// 后台 worker 自己维护折叠串镜像，编辑时只折改动段，不必每帧整章折叠。
-  static List<HighlightRange> resolveSensitiveWordRanges(
+  /// 命中直接追加到 [out]，不再先攒一份临时列表再由调用方整段拷一遍。
+  static void resolveSensitiveWordRangesInto(
+    List<HighlightRange> out,
     String text,
     KeywordMultiMatcher matcher,
     Color color, {
     List<int>? matchedLengths,
     String? foldedText,
   }) {
-    if (text.isEmpty || matcher.isEmpty) return const <HighlightRange>[];
+    if (text.isEmpty || matcher.isEmpty) return;
     // 折叠串与正文逐码元对齐时直接沿用；对不上就退回归一化折叠
     final String lowerText =
         foldedText != null && foldedText.length == text.length
@@ -191,33 +232,77 @@ class HighlightRangeResolver {
     // 命中直接写进复用缓冲，不再为每一处命中新建 KeywordHit 再攒成列表：
     // 扁平三元组与对象列表逐项等价，条数由 out.length ~/ 3 得出
     final int hitCount = matcher.findMatchesInto(lowerText, _sensitiveScratch);
-    if (hitCount == 0) return const <HighlightRange>[];
+    if (hitCount == 0) return;
     final List<int> flat = _sensitiveScratch;
 
     // 按词长降序、起点升序排列：合并重叠时同优先级下先出现者生效，
     // 由此保持「长词优先着色」的既有表现
     // 词库不变时词条长度表也不变，由调用方随规则缓存传进来，省掉每帧摊平
     final List<int> lengths = matchedLengths ?? sensitiveWordLengths(matcher);
-    // 排序只搬下标，三元组留在缓冲里不动：比较器里只剩几次数组下标与整数
-    // 比较。键为「词长降序、起点升序」，末尾补原始顺序把顺序定成全序，同词长
-    // 同起点的两条命中不再依赖排序实现是否稳定，逐帧结果可复现
-    final List<int> order =
-        List<int>.generate(hitCount, (int i) => i, growable: false);
-    order.sort((int a, int b) {
-      final int offsetA = a * 3;
-      final int offsetB = b * 3;
-      final int byLength =
-          lengths[flat[offsetB + 2]].compareTo(lengths[flat[offsetA + 2]]);
-      if (byLength != 0) return byLength;
-      final int byStart = flat[offsetA].compareTo(flat[offsetB]);
-      if (byStart != 0) return byStart;
-      return a.compareTo(b);
-    });
+    // 命中按正文扫描顺序产出，本身就满足「起点升序、同起点按词条顺序」，再按
+    // 词长做一次稳定分桶，就等价于「词长降序、起点升序、原始顺序升序」的全序。
+    // 分桶只走三遍线性扫描，省掉每帧一个下标数组分配与 O(k log k) 次比较器
+    // 回调；命中词长表、桶起点表与名次表都跨帧复用
+    final List<int> hitLengths = _sensitiveLengthScratch;
+    if (hitLengths.length < hitCount) {
+      hitLengths.length = hitCount;
+    }
+    int maxHitLength = 0;
+    for (int i = 0; i < hitCount; i++) {
+      final int wordLength = lengths[flat[i * 3 + 2]];
+      hitLengths[i] = wordLength;
+      if (wordLength > maxHitLength) maxHitLength = wordLength;
+    }
+    List<int> order = _sensitiveOrderScratch;
+    if (order.length < hitCount) {
+      order.length = hitCount;
+    }
+    if (maxHitLength <= _sensitiveBucketLimit) {
+      final List<int> bucketStart = _sensitiveBucketScratch;
+      if (bucketStart.length <= maxHitLength) {
+        bucketStart.length = maxHitLength + 1;
+      }
+      for (int wordLength = 0; wordLength <= maxHitLength; wordLength++) {
+        bucketStart[wordLength] = 0;
+      }
+      for (int i = 0; i < hitCount; i++) {
+        bucketStart[hitLengths[i]] += 1;
+      }
+      // 桶起点按词长从大到小累加，长词所在桶排在名次表最前面
+      int cursor = 0;
+      for (int wordLength = maxHitLength; wordLength >= 0; wordLength--) {
+        final int count = bucketStart[wordLength];
+        bucketStart[wordLength] = cursor;
+        cursor += count;
+      }
+      // 桶起点逐个后移：同一个桶里先写入的命中仍排在前面，分桶是稳定的，
+      // 因此同词长命中的相对次序与逐对比较时完全相同
+      for (int i = 0; i < hitCount; i++) {
+        final int wordLength = hitLengths[i];
+        final int slot = bucketStart[wordLength];
+        order[slot] = i;
+        bucketStart[wordLength] = slot + 1;
+      }
+    } else {
+      // 命中里有超长词条时桶表会按最长词条撑开，改用比较器排序兜底
+      final List<int> fallback =
+          List<int>.generate(hitCount, (int i) => i, growable: false);
+      fallback.sort((int a, int b) {
+        final int offsetA = a * 3;
+        final int offsetB = b * 3;
+        final int byLength =
+            lengths[flat[offsetB + 2]].compareTo(lengths[flat[offsetA + 2]]);
+        if (byLength != 0) return byLength;
+        final int byStart = flat[offsetA].compareTo(flat[offsetB]);
+        if (byStart != 0) return byStart;
+        return a.compareTo(b);
+      });
+      order = fallback;
+    }
 
-    final List<HighlightRange> ranges = <HighlightRange>[];
     for (int i = 0; i < hitCount; i++) {
       final int offset = order[i] * 3;
-      ranges.add(HighlightRange(
+      out.add(HighlightRange(
         flat[offset],
         flat[offset + 1],
         color,
@@ -227,6 +312,29 @@ class HighlightRangeResolver {
         decorationColor: color,
       ));
     }
+  }
+
+  /// 复用已构建的前缀树解析敏感词范围
+  ///
+  /// 需要一份独立结果时用这个重载；解析过程与
+  /// [resolveSensitiveWordRangesInto] 完全一致，逐项结果相同。
+  static List<HighlightRange> resolveSensitiveWordRanges(
+    String text,
+    KeywordMultiMatcher matcher,
+    Color color, {
+    List<int>? matchedLengths,
+    String? foldedText,
+  }) {
+    final List<HighlightRange> ranges = <HighlightRange>[];
+    resolveSensitiveWordRangesInto(
+      ranges,
+      text,
+      matcher,
+      color,
+      matchedLengths: matchedLengths,
+      foldedText: foldedText,
+    );
+    if (ranges.isEmpty) return const <HighlightRange>[];
     return ranges;
   }
 

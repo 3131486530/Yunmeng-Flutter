@@ -207,9 +207,13 @@ String _rulesKeyOf(HighlightComputeRequest request) {
   final StringBuffer buffer = StringBuffer(request.ctrlPressed ? '1' : '0')
     ..write('|')
     ..write(request.signature);
-  for (final Color color in request.outlineColors) {
-    buffer.write('|');
-    buffer.write(color.toARGB32());
+  // 不按控制键时大纲关键词不参与编译、配色也进不了缓存内容，键里不必再逐个
+  // 拼配色：正文每输入一个字都要拼一次键，省掉每帧一遍配色码的字符串追加
+  if (request.ctrlPressed) {
+    for (final Color color in request.outlineColors) {
+      buffer.write('|');
+      buffer.write(color.toARGB32());
+    }
   }
   return buffer.toString();
 }
@@ -409,12 +413,12 @@ HighlightComputeResult computeHighlightRanges(
   final _CompiledRules? rules = needsRules ? _compiledRulesOf(request) : null;
 
   if (request.dialogueEnabled) {
-    ranges.addAll(
-      HighlightRangeResolver.parseDialogueRanges(
-        text,
-        request.dialogueColor,
-        fontWeight: request.highlightBold ? FontWeight.bold : null,
-      ),
+    // 直接追加到本次结果列表，不再先攒一个临时列表再整段拷一遍
+    HighlightRangeResolver.parseDialogueRangesInto(
+      ranges,
+      text,
+      request.dialogueColor,
+      fontWeight: request.highlightBold ? FontWeight.bold : null,
     );
   }
 
@@ -529,14 +533,13 @@ HighlightComputeResult computeHighlightRanges(
   if (request.sensitiveEnabled) {
     final KeywordMultiMatcher? matcher = rules!.sensitiveMatcher;
     if (matcher != null) {
-      ranges.addAll(
-        HighlightRangeResolver.resolveSensitiveWordRanges(
-          text,
-          matcher,
-          request.sensitiveColor,
-          matchedLengths: rules!.sensitiveLengths,
-          foldedText: foldedText,
-        ),
+      HighlightRangeResolver.resolveSensitiveWordRangesInto(
+        ranges,
+        text,
+        matcher,
+        request.sensitiveColor,
+        matchedLengths: rules!.sensitiveLengths,
+        foldedText: foldedText,
       );
     }
   }
