@@ -320,8 +320,24 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// 顶部栏是否显示
   bool _chromeVisible = false;
 
-  /// 分页完成后是否停在最后一页正文（用于「上一章」回退）
-  bool _pendingChapterEnd = false;
+  /// 分页完成后要停在末页的章节序号（null 表示没有待落位的章末请求）
+  ///
+  /// 这里记章号而不是记一个 bool：译文陆续就绪会让同一章反复重排，
+  /// 若只记「要不要停末页」，任何一次重新分页都会把页码拖到最后一页，
+  /// 反过来若被重排时算出的锚点覆盖，回退「上一章」又会停在中间某页
+  /// （第一话第 27 页退回第一话第 15 页就是这一类）。带上章号后只有
+  /// 目标章自己的分页结果才允许落位。
+  int? _pendingEndChapter;
+
+  /// 当前 [_pages] 属于哪一章（-1 表示还没分页）
+  ///
+  /// 落位算的是「本章页数 - 1」，一旦拿上一章留下的页数去算，回退就会
+  /// 落到上一章的页码上。分页结果与章号必须成对更新。
+  int _pagesChapter = -1;
+
+  /// 落位跳页期间为 true：这一次 onPageChanged 由程序内部跳页触发，
+  /// 带的是过渡位置，不能当成用户翻页写进 [_pageIndex]
+  bool _suppressPageChanged = false;
 
   /// 换章请求序号：只有序号最新的一次加载允许落地，避免并发换章互相覆盖
   int _loadRequestId = 0;
@@ -1038,13 +1054,18 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
         translating == _lastTranslating) {
       return;
     }
+    // 章末落位还没消费时不能被锚点覆盖：译文就绪会重排一次，
+    // 若这时把落位请求换成「当前页首段」，回退「上一章」就会停在中间某页
+    final bool keepChapterEnd = _pendingEndChapter == _chapterIndex;
     final int anchor = _pages.isEmpty ? 0 : _firstParagraphOfPage(_pageIndex);
     setState(() {
       if (repaginate) {
         _content = display;
         _pages = const <ReaderPageSlice>[];
+        // 页已作废，页码所属的章也要一并作废，避免旧页数继续参与落位判断
+        _pagesChapter = -1;
         _paginationSignature = '';
-        _pendingRevealParagraph = anchor;
+        if (!keepChapterEnd) _pendingRevealParagraph = anchor;
       }
       _lastBookTitle = bookTitle;
       _lastTranslating = translating;
@@ -1710,19 +1731,18 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       _paginateError = error.toString();
     }
     _pages = pages;
+    _pagesChapter = _chapterIndex;
     if (_pages.isEmpty) {
       // 当前分页器对空正文也会强制产出一页，这里只是防御未来分页策略变更：
       // 没有页时 clamp 的上界是 -1，页码会被算成异常值，后面的翻页落位也没有目标页。
       // 与 _jumpToPage 一样先判空返回，不要带着空页去 jumpToPage
       _pageIndex = 0;
-      _pendingChapterEnd = false;
+      _pendingEndChapter = null;
       return;
     }
-    if (_pendingChapterEnd) {
-      // 由「上一章」触发：分页完成后停在最后一页正文，而不是章首
-      _pendingChapterEnd = false;
-      _pageIndex = math.max(0, _pages.length - 1);
-    }
+    // 由「上一章」触发时，分页完成后停在最后一页正文，而不是章首；
+    // 这一步同时清掉续读锚点与进度比例，避免它们再把页码拉回中间
+    _consumeChapterEndRequest();
     _pageIndex = _pageIndex.clamp(0, _pages.length - 1);
 
     // 续读落位：同一段落在重新分页后可能换了页码，按段落找回
@@ -1757,17 +1777,21 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     }
 
     final int target = _pageIndex;
+    final int targetChapter = _chapterIndex;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // 这一帧里章已经换走：本次落位作废，别把新章翻到旧章的页上
+      if (_chapterIndex != targetChapter || _pagesChapter != targetChapter) {
+        return;
+      }
       // 落位这一帧之后再清锚点：中途若因尺寸/关键词变化再次分页，还能重新对位
       if (_pendingRevealParagraph == reveal) _pendingRevealParagraph = null;
+      // 先落位再存进度：换 key 重建的 PageView 会先以 0 页回调一次，
+      // 顺序反了会把「本章第 1 页」写进续读点，下次进来又从章首开始
+      _jumpToPageQuietly(target);
       // 分页落位后补存一次位置：换章（目录跳转、听书续章、翻到章末）后页码常
       // 直接停在 0，PageView 的 onPageChanged 不会触发，续读点会留在上一章
       _savePosition();
-      if (_pageController.hasClients &&
-          _pageController.page?.round() != target) {
-        _pageController.jumpToPage(target);
-      }
       // 落位后已经在本章最后一页，说明这一章读完了，目录里记一下
       _markChapterReadIfFinished();
     });
@@ -1992,11 +2016,18 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
         }
       },
       child: PageView.builder(
+        // 换章换 key：PageView 会沿用上一章的滚动位置，页数变少时被 clamp
+        // 到末页，回调再把页码写成上一章的页码，回退「上一章」就落错页
+        key: ValueKey<String>('reader-chapter-pages-$_chapterIndex'),
         controller: _pageController,
         // 翻页只靠点击/按键触发，禁用拖动抢占
         physics: const NeverScrollableScrollPhysics(),
         itemCount: _pages.length,
         onPageChanged: (int index) {
+          // 落位跳页的过渡回调不写页码；分页结果还属于别的章时也不写，
+          // 否则回退「上一章」停到末页后会被这些回调改回别的页码
+          if (_suppressPageChanged) return;
+          if (_pagesChapter != _chapterIndex) return;
           setState(() {
             _pageIndex = index;
             // 翻页时若已停止朗读，把待读游标交还给新的可见页：
@@ -2838,15 +2869,73 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   ///
   /// 分页在下一帧的布局阶段完成，因此这里只置标记，由分页逻辑落位页码。
   Future<void> _loadChapterWithEnd(int index) async {
-    _pendingChapterEnd = true;
+    _pendingEndChapter = index;
     // _loadChapter 会把自己的序号作为最新请求号，所以本次请求号是它的下一个
     final int requestId = _loadRequestId + 1;
     await _loadChapter(index);
     if (!mounted || requestId != _loadRequestId) {
       // 这次回退已被新的换章请求取代：撤掉章末标记，
       // 否则之后任何一次重新分页都会把页码错误地落到最后一页
-      _pendingChapterEnd = false;
+      _pendingEndChapter = null;
+      return;
     }
+    // 正文命中缓存时这一章可能在上一次分页里就已经排好（签名没变不会再排），
+    // 那样分页逻辑不会再来消费章末请求，这里补一次：回退的落位不能靠运气。
+    if (_consumeChapterEndRequest()) {
+      final int target = _pageIndex;
+      setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_chapterIndex != index || _pagesChapter != index) return;
+        _jumpToPageQuietly(target);
+        _savePosition();
+        _markChapterReadIfFinished();
+      });
+    }
+  }
+
+  /// 消费章末落位请求：只有「请求的章」与「已分页的章」都是当前章时才落末页
+  ///
+  /// 返回 true 表示本次已把 [_pageIndex] 落到本章最后一页。
+  bool _consumeChapterEndRequest() {
+    final int? pending = _pendingEndChapter;
+    if (pending == null) return false;
+    if (pending != _chapterIndex) {
+      // 请求指向的不是当前这一章：用户又换章了，作废，免得之后误落末页
+      _pendingEndChapter = null;
+      return false;
+    }
+    if (_pagesChapter != _chapterIndex || _pages.isEmpty) {
+      // 目标章还没分页完成（页数还是上一章的）：请求留着，
+      // 等这次分页结果出来再落位，不能在这里清掉
+      return false;
+    }
+    _pendingEndChapter = null;
+    _pageIndex = math.max(0, _pages.length - 1);
+    // 末页优先：续读锚点、进度比例、显形段落都不该把页码从这里拉走
+    _restoreParagraph = null;
+    _restoreRatioChapter = null;
+    _restoreRatio = null;
+    _pendingRevealParagraph = null;
+    return true;
+  }
+
+  /// 落位专用的跳页：不把这次跳页的过渡回调当成用户翻页
+  ///
+  /// PageView 换 key 重建后第一次布局会以 0 页回调一次，落位到末页的请求
+  /// 因此可能先被写成 0：跳到位之后按落位结果把页码写回去。
+  void _jumpToPageQuietly(int target) {
+    if (!mounted) return;
+    if (_pageController.hasClients &&
+        _pageController.page?.round() != target) {
+      _suppressPageChanged = true;
+      try {
+        _pageController.jumpToPage(target);
+      } finally {
+        _suppressPageChanged = false;
+      }
+    }
+    if (_pageIndex != target) setState(() => _pageIndex = target);
   }
 }
 

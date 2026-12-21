@@ -2,9 +2,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yunmeng/core/models/kakuyomu_models.dart';
 import 'package:yunmeng/core/services/kakuyomu/kakuyomu_api.dart';
+import 'package:yunmeng/core/services/kakuyomu/kakuyomu_favorites.dart';
 import 'package:yunmeng/core/services/kakuyomu/kakuyomu_progress.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_contest_page.dart';
+import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_favorites_page.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_publication_page.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_status_badge.dart';
 import 'package:yunmeng/pages/home/kakuyomu/kakuyomu_text.dart';
@@ -96,6 +98,11 @@ class _KakuyomuPageState extends ConsumerState<KakuyomuPage> {
     _restoreSearchState();
     // 译文缓存是异步读出来的，加载完再刷一次，已译过的句子首屏就是中文
     warmUpKakuyomuTranslation().then((_) {
+      if (mounted) setState(() {});
+    });
+    // 收藏数量要显示在入口上，收藏夹一变就重建一次
+    KakuyomuFavorites.instance.addListener(_handleFavoritesChanged);
+    KakuyomuFavorites.instance.ensureLoaded().then((_) {
       if (mounted) setState(() {});
     });
     // 后台译完一批就重建一次，标题与正文逐段从日文换成中文
@@ -260,8 +267,14 @@ class _KakuyomuPageState extends ConsumerState<KakuyomuPage> {
     _genreScrollController.dispose();
     _searchController.dispose();
     kakuyomuTranslationRevision.removeListener(_handleTranslationUpdated);
+    KakuyomuFavorites.instance.removeListener(_handleFavoritesChanged);
     flushKakuyomuTranslation();
     super.dispose();
+  }
+
+  /// 收藏夹变化时刷新入口上的数量
+  void _handleFavoritesChanged() {
+    if (mounted) setState(() {});
   }
 
   void _handleScroll() {
@@ -518,6 +531,8 @@ class _KakuyomuPageState extends ConsumerState<KakuyomuPage> {
           const SizedBox(height: 12),
           _buildPublicationEntry(context),
           const SizedBox(height: 8),
+          _buildFavoriteEntry(context),
+          const SizedBox(height: 8),
           _buildContestEntry(context),
           const SizedBox(height: 12),
           TextField(
@@ -612,6 +627,67 @@ class _KakuyomuPageState extends ConsumerState<KakuyomuPage> {
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  /// 我的收藏入口：喜欢的小说收一本就在这里，不用每次重新搜
+  Widget _buildFavoriteEntry(BuildContext context) {
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    final int count = KakuyomuFavorites.instance.count;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: _openFavorites,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          color: colorScheme.secondaryContainer.withValues(alpha: 0.5),
+        ),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              Icons.star_rounded,
+              size: 20,
+              color: colorScheme.onSecondaryContainer,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    '我的收藏',
+                    style: context.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSecondaryContainer,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    count == 0 ? '还没收藏作品，作品页点星标即可收藏' : '已收藏 $count 部作品',
+                    style: context.bodySmall?.copyWith(
+                      color:
+                          colorScheme.onSecondaryContainer.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right_rounded,
+              color: colorScheme.onSecondaryContainer,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openFavorites() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (BuildContext context) => const KakuyomuFavoritesPage(),
       ),
     );
   }

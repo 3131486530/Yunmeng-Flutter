@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:yunmeng/core/models/kakuyomu_models.dart';
 import 'package:yunmeng/core/services/kakuyomu/kakuyomu_api.dart';
+import 'package:yunmeng/core/services/kakuyomu/kakuyomu_favorites.dart';
 import 'package:yunmeng/core/services/kakuyomu/kakuyomu_progress.dart';
 import 'package:yunmeng/core/services/translation/translation_service.dart';
 import 'package:yunmeng/core/utils/typography_extension.dart';
@@ -135,10 +136,16 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
     });
     // 后台译完一批就重建一次，正文与简介逐段换成中文
     kakuyomuTranslationRevision.addListener(_handleTranslationUpdated);
+    // 收藏是跨页面共享的状态：别的入口取消收藏后，这里的星标也要跟着变
+    KakuyomuFavorites.instance.addListener(_handleFavoritesChanged);
+    KakuyomuFavorites.instance.ensureLoaded().then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    KakuyomuFavorites.instance.removeListener(_handleFavoritesChanged);
     kakuyomuTranslationRevision.removeListener(_handleTranslationUpdated);
     _translationThrottle.dispose();
     _catalogController.dispose();
@@ -150,6 +157,55 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
   /// 后台翻译有进展时刷新界面
   void _handleTranslationUpdated() {
     _translationThrottle.schedule();
+  }
+
+  /// 收藏夹变化时刷新顶栏星标
+  void _handleFavoritesChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// 顶栏收藏按钮：已收藏显示实心星，点一下取消
+  Widget _buildFavoriteAction(BuildContext context) {
+    final String workId = _detail?.id ?? widget.workId;
+    final bool favorited = KakuyomuFavorites.instance.contains(workId);
+    return IconButton(
+      tooltip: favorited ? '取消收藏' : '收藏',
+      icon: Icon(
+        favorited ? Icons.star_rounded : Icons.star_border_rounded,
+        color: favorited ? Theme.of(context).colorScheme.primary : null,
+      ),
+      onPressed: workId.isEmpty ? null : () => _toggleFavorite(workId),
+    );
+  }
+
+  /// 收藏 / 取消收藏当前作品
+  ///
+  /// 收藏夹只存展示用的快照（标题、作者、更新时间）：没有网络也能把
+  /// 收过哪些书列出来，点进作品页时再按需拉最新详情。
+  Future<void> _toggleFavorite(String workId) async {
+    final KakuyomuWorkDetail? detail = _detail;
+    final String rawTitle = detail?.title ?? widget.initialTitle;
+    final String translated = _titleText(detail);
+    final KakuyomuFavorite favorite = KakuyomuFavorite(
+      workId: workId,
+      title: rawTitle,
+      // 标题与原文一致说明还没译出来，先用列表页带过来的那份译文占位
+      translatedTitle:
+          translated == rawTitle ? widget.initialTranslatedTitle : translated,
+      authorName: detail?.authorName ?? '',
+      updatedAt: detail?.updatedAt,
+      savedAt: DateTime.now(),
+    );
+    final bool favorited = await KakuyomuFavorites.instance.toggle(favorite);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(favorited ? '已收藏，可在「我的收藏」里找到' : '已取消收藏'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
   }
 
   Future<void> _load() async {
@@ -607,6 +663,7 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
+        actions: <Widget>[_buildFavoriteAction(context)],
       ),
       body: _buildBody(context),
     );
