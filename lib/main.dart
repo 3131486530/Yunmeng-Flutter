@@ -14,6 +14,7 @@ import 'package:yunmeng/core/startup/deferred_bootstrap.dart';
 import 'package:yunmeng/core/services/cloud_sync/cloud_sync_service.dart';
 import 'package:yunmeng/core/services/font_service.dart';
 import 'package:yunmeng/core/services/kakuyomu/kakuyomu_cover_cache.dart';
+import 'package:yunmeng/core/utils/highlight_range_worker.dart';
 import 'package:yunmeng/core/services/settings_service.dart';
 import 'package:yunmeng/core/services/cache_services/misc_cache_service.dart';
 import 'package:yunmeng/core/services/cache_services/window_cache_service.dart';
@@ -88,6 +89,10 @@ void main(List<String> args) async {
   // 封面缓存预热要把上次留下的封面读回内存，读盘同样等首帧之后再跑，
   // 轻小说列表打开时首帧就能直接出图
   _warmUpCoverCache();
+
+  // 高亮解析的后台 isolate 也提前起好：第一次写长章节时不用等 spawn，
+  // 也不会因为来不及而先用主线程同步解析一遍
+  unawaited(HighlightRangeExecutor.instance.warmUp());
 
   // 过期备份清理要遍历全部备份目录，同样等首帧之后再跑
   _scheduleBackupCleanup();

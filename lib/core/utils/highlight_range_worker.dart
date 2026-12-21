@@ -330,6 +330,10 @@ void _highlightWorkerEntry(SendPort toMain) {
 ///
 /// 全局单例：所有编辑器标签页共用一个后台 isolate，避免每个标签页各起一个；
 /// isolate 与进程同寿命，无需跟随标签页销毁，标签页关闭也不会留下悬空任务。
+///
+/// 一次解析要多久取决于正文长度，所以超时按字符数放宽，不拿固定秒数去卡
+/// 几十万字的章节；worker 意外退出时立刻感知并重起，不让后面的请求一个个
+/// 干等到超时才降级。
 class HighlightRangeExecutor {
   HighlightRangeExecutor._();
 
@@ -337,22 +341,74 @@ class HighlightRangeExecutor {
 
   Isolate? _isolate;
   ReceivePort? _receivePort;
+  ReceivePort? _lifecyclePort;
   SendPort? _sendPort;
   Future<void>? _starting;
   int _seq = 0;
 
-  /// 后台 isolate 确实不可用（spawn 失败，或连续多次超时/解析异常）时置位，
+  /// 后台 isolate 确实不可用（spawn 失败，或连续多次计算异常）时置位，
   /// 之后一直走同步解析，避免每敲一个字都去重试一次启动
   bool _unavailable = false;
 
-  /// 连续失败次数；成功一次即清零，避免偶发慢请求累积成永久降级
+  /// 连续计算异常次数；成功一次即清零，避免偶发失败累积成永久降级
   int _consecutiveFailures = 0;
+
+  /// 连续超时次数。超时多半是这次正文太长，不能与「worker 坏了」混在一起
+  /// 记，否则连续几个长章节就会把后台解析永久关掉，反而退化成主线程解析
+  int _consecutiveTimeouts = 0;
+
+  /// 意外退出后的重启次数，短时间内连崩多轮才放弃重启
+  int _restarts = 0;
+
+  /// 上一次重启的时间，用来给重启计数分窗口
+  DateTime? _restartAt;
+
+  /// 「worker 已退出」是否已处理过：错误通知与退出通知可能先后到达
+  bool _workerDown = false;
 
   /// 连续失败多少次才判定 worker 不可用
   static const int _maxConsecutiveFailures = 3;
 
+  /// 连续超时多少次判定 worker 卡在某个任务上
+  static const int _maxConsecutiveTimeouts = 3;
+
+  /// 同一窗口内最多重启几次
+  static const int _maxRestarts = 3;
+
+  /// 重启计数的统计窗口：偶发崩溃隔久了重新计数，避免几次偶发就永久停用
+  static const Duration _restartWindow = Duration(minutes: 1);
+
+  /// 单次解析的基础超时，只留消息往返与调度余量
+  static const Duration _baseTimeout = Duration(seconds: 4);
+
+  /// 每多少个字符多给一秒
+  static const int _charsPerExtraSecond = 8000;
+
+  /// 超时上限，避免异常请求把界面挂太久
+  static const Duration _maxTimeout = Duration(seconds: 30);
+
+  /// 退出通知的标记值，用来与错误通知（[错误, 堆栈] 两元列表）区分
+  static const String _exitSignal = 'highlight-worker-exit';
+
+  /// 最近一次成功解析的耗时（三次滑动平均），超时按它留余量
+  Duration _recentCost = Duration.zero;
+
   final Map<int, Completer<HighlightComputeResult>> _pending =
       <int, Completer<HighlightComputeResult>>{};
+
+  /// 首帧之后提前把 worker 起好
+  ///
+  /// 首次长正文输入时才去 spawn，那一次必然赶不上，只能先用主线程同步解析
+  /// 一遍；启动空闲期先把 isolate 建好就没有这段空窗。
+  Future<void> warmUp() async {
+    if (_unavailable || _sendPort != null) return;
+    try {
+      await _ensureStarted();
+    } catch (_) {
+      // 起不来就当后台解析不可用，后面的请求直接走主线程
+      _unavailable = true;
+    }
+  }
 
   /// 提交一次解析；isolate 不可用或超时则就地同步计算，保证功能不降级
   Future<HighlightComputeResult> compute(
@@ -369,29 +425,60 @@ class HighlightRangeExecutor {
       _unavailable = true;
       return computeHighlightRanges(request);
     }
-    int seq = -1;
+    final int seq = ++_seq;
+    final Stopwatch stopwatch = Stopwatch()..start();
     try {
-      seq = ++_seq;
       final Completer<HighlightComputeResult> completer =
           Completer<HighlightComputeResult>();
       _pending[seq] = completer;
       port.send(<Object>[seq, request]);
       final HighlightComputeResult result = await completer.future.timeout(
-        const Duration(seconds: 5),
+        _timeoutFor(request.text.length),
       );
       _consecutiveFailures = 0;
+      _consecutiveTimeouts = 0;
+      stopwatch.stop();
+      _rememberCost(stopwatch.elapsed);
       return result;
+    } on TimeoutException {
+      // 超时时后台任务还在跑、占着 worker，连续几次说明它卡住了，杀掉重起
+      _consecutiveTimeouts++;
+      if (_consecutiveTimeouts >= _maxConsecutiveTimeouts) {
+        _consecutiveTimeouts = 0;
+        _restart();
+      }
+      return computeHighlightRanges(request);
     } catch (_) {
-      // 超时或解析异常：本次就地同步解析，连续多次失败才判定 worker 不可用，
-      // 避免一次慢请求就永久降级
       _consecutiveFailures++;
       if (_consecutiveFailures >= _maxConsecutiveFailures) {
         _unavailable = true;
       }
       return computeHighlightRanges(request);
     } finally {
-      if (seq >= 0) _pending.remove(seq);
+      _pending.remove(seq);
     }
+  }
+
+  /// 记下本次耗时，三次滑动平均；首次直接采用
+  void _rememberCost(Duration cost) {
+    if (cost <= Duration.zero) return;
+    final Duration previous = _recentCost;
+    _recentCost = previous == Duration.zero
+        ? cost
+        : Duration(
+            microseconds:
+                (previous.inMicroseconds * 2 + cost.inMicroseconds) ~/ 3,
+          );
+  }
+
+  /// 按正文字数给超时：基础值 + 长度加成，再与最近实测耗时取大
+  Duration _timeoutFor(int chars) {
+    final Duration bySize =
+        _baseTimeout + Duration(seconds: chars ~/ _charsPerExtraSecond);
+    final Duration byCost = _recentCost * 3;
+    Duration timeout = byCost > bySize ? byCost : bySize;
+    if (timeout > _maxTimeout) timeout = _maxTimeout;
+    return timeout;
   }
 
   Future<SendPort> _ensureStarted() async {
@@ -406,7 +493,11 @@ class HighlightRangeExecutor {
     }
     final Future<void> task = _start();
     _starting = task;
-    await task;
+    try {
+      await task;
+    } finally {
+      _starting = null;
+    }
     final SendPort? started = _sendPort;
     if (started == null) throw StateError('highlight isolate 未就绪');
     return started;
@@ -414,12 +505,27 @@ class HighlightRangeExecutor {
 
   Future<void> _start() async {
     final ReceivePort receivePort = ReceivePort();
-    final Isolate isolate = await Isolate.spawn(
-      _highlightWorkerEntry,
-      receivePort.sendPort,
-    );
+    final ReceivePort lifecyclePort = ReceivePort();
+    final Isolate isolate;
+    try {
+      isolate = await Isolate.spawn(
+        _highlightWorkerEntry,
+        receivePort.sendPort,
+      );
+    } catch (_) {
+      receivePort.close();
+      lifecyclePort.close();
+      rethrow;
+    }
+    _workerDown = false;
     _receivePort = receivePort;
+    _lifecyclePort = lifecyclePort;
     _isolate = isolate;
+    // 崩了要第一时间知道：只听业务端口的话，worker 挂掉以后没人回包，
+    // 每个请求都要干等到超时才降级，输入一卡一大片
+    isolate.addErrorListener(lifecyclePort.sendPort);
+    isolate.addOnExitListener(lifecyclePort.sendPort, response: _exitSignal);
+    lifecyclePort.listen(_onWorkerDown);
 
     final Completer<SendPort> handshake = Completer<SendPort>();
     receivePort.listen((dynamic message) {
@@ -429,10 +535,62 @@ class HighlightRangeExecutor {
       }
       _dispatch(message);
     });
-    final SendPort port = await handshake.future.timeout(
-      const Duration(seconds: 5),
-    );
+    final SendPort port;
+    try {
+      port = await handshake.future.timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // 握手超时说明这个 worker 已经不可信，直接收掉，下次重新起
+      _killWorker();
+      rethrow;
+    }
     _sendPort = port;
+  }
+
+  /// worker 退出或抛异常：清掉端口、结算等待中的请求，并按需重启
+  void _onWorkerDown(dynamic message) {
+    if (_workerDown) return;
+    _workerDown = true;
+    if (message is List && message.isNotEmpty) {
+      debugPrint('高亮 worker 异常退出: ${message.first}');
+    }
+    _receivePort?.close();
+    _receivePort = null;
+    final ReceivePort? lifecycle = _lifecyclePort;
+    _lifecyclePort = null;
+    // 在自己的监听回调里关自己，等这一轮事件处理完再关，别丢后面的通知
+    if (lifecycle != null) scheduleMicrotask(lifecycle.close);
+    _isolate = null;
+    _sendPort = null;
+    _starting = null;
+    _failPending(StateError('高亮 worker 已退出'));
+
+    final DateTime now = DateTime.now();
+    final DateTime? last = _restartAt;
+    if (last == null || now.difference(last) > _restartWindow) _restarts = 0;
+    _restartAt = now;
+    _restarts++;
+    // 一直崩就一直起会白白烧 CPU，超过上限就永久退回同步解析
+    if (_restarts > _maxRestarts) _unavailable = true;
+  }
+
+  /// 主动收掉当前 worker（超时判定卡死，或启动超时）
+  void _killWorker() {
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+    _sendPort = null;
+    _starting = null;
+    _workerDown = false;
+  }
+
+  /// 卡死后的重启：杀掉并结算在飞请求，下一次请求会重新 spawn
+  void _restart() {
+    _killWorker();
+    _receivePort?.close();
+    _receivePort = null;
+    final ReceivePort? lifecycle = _lifecyclePort;
+    _lifecyclePort = null;
+    if (lifecycle != null) scheduleMicrotask(lifecycle.close);
+    _failPending(StateError('高亮 worker 已重启'));
   }
 
   void _dispatch(dynamic message) {
@@ -441,7 +599,8 @@ class HighlightRangeExecutor {
     final Completer<HighlightComputeResult>? completer = _pending[seq];
     if (completer == null) return;
     _pending.remove(seq);
-    if (message[1] == null) {
+    // worker 回包缺项说明协议对不上，按失败处理，别让越界访问抛到端口回调里
+    if (message[1] == null || message.length < 6) {
       if (!completer.isCompleted) completer.completeError(StateError('高亮解析失败'));
       return;
     }
@@ -457,21 +616,30 @@ class HighlightRangeExecutor {
     );
   }
 
+  /// 结算所有等待中的请求，避免调用方空等到超时
+  void _failPending(Object error) {
+    if (_pending.isEmpty) return;
+    final List<Completer<HighlightComputeResult>> waiting =
+        _pending.values.toList(growable: false);
+    _pending.clear();
+    for (final Completer<HighlightComputeResult> completer in waiting) {
+      if (!completer.isCompleted) completer.completeError(error);
+    }
+  }
+
   /// 释放全局 worker（目前只在测试中需要）
   void dispose() {
+    _killWorker();
     _receivePort?.close();
     _receivePort = null;
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
-    _sendPort = null;
-    _starting = null;
+    final ReceivePort? lifecycle = _lifecyclePort;
+    _lifecyclePort = null;
+    if (lifecycle != null) scheduleMicrotask(lifecycle.close);
     _consecutiveFailures = 0;
-    // 等待中的请求不会再有回包，直接以失败结束，避免调用方空等到 5 秒超时
-    for (final Completer<HighlightComputeResult> completer in _pending.values) {
-      if (!completer.isCompleted) {
-        completer.completeError(StateError('高亮 worker 已释放'));
-      }
-    }
-    _pending.clear();
+    _consecutiveTimeouts = 0;
+    _restarts = 0;
+    _restartAt = null;
+    _recentCost = Duration.zero;
+    _failPending(StateError('高亮 worker 已释放'));
   }
 }
