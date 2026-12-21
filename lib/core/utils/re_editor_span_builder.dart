@@ -429,7 +429,10 @@ class ReEditorSpanBuilder {
   }) {
     if (from >= to) return;
     int cursor = from;
-    for (final ({int start, int end}) lead in leads) {
+    // 句首区间按行内偏移升序且互不重叠：二分定位本段起点之后的第一个句首，
+    // 不必每切一段都从第一句开始逐项跳过
+    for (int i = _firstLeadAtOrAfter(leads, from); i < leads.length; i++) {
+      final ({int start, int end}) lead = leads[i];
       if (lead.start < cursor) continue;
       if (lead.start >= to) break;
       if (lead.start > cursor) {
@@ -446,6 +449,21 @@ class ReEditorSpanBuilder {
     if (cursor < to) {
       spans.add(_decoratedSpan(lineText.substring(cursor, to), style, annotationKeyword));
     }
+  }
+
+  /// [leads] 中第一个起始偏移不小于 [offset] 的下标（区间按升序排列）
+  static int _firstLeadAtOrAfter(List<({int start, int end})> leads, int offset) {
+    int low = 0;
+    int high = leads.length;
+    while (low < high) {
+      final int mid = (low + high) >> 1;
+      if (leads[mid].start < offset) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
   }
 
   /// 句首加粗放大样式
@@ -806,7 +824,12 @@ class ReEditorSpanBuilder {
     // 颜色、开关与词表都在主 isolate 取好，定时器回调里不再触碰 context
     final HighlightComputeRequest request = _buildRequest(context, text);
     // 旧范围已按编辑增量平移，这里只做长度兜底，避免着色串到行尾之外
-    _ranges = _clipRanges(_ranges, text.length);
+    final List<HighlightRange> clipped = _clipRanges(_ranges, text.length);
+    if (!identical(clipped, _ranges)) {
+      // 尾部范围被裁掉后，行级切片里可能还留着已丢弃的范围，一并作废
+      _ranges = clipped;
+      _lineRangesCache.clear();
+    }
     if (_ranges.isEmpty) {
       _lineStarts = const <int>[];
       _lineStartsText = null;
@@ -910,13 +933,18 @@ class ReEditorSpanBuilder {
       insertLength: currentLength - prefix - suffix,
       suffixLength: suffix,
     );
-    _rangesVersion++;
-    _lineRangesCache.clear();
-    if (_ranges.isEmpty) return;
+    if (_ranges.isEmpty) {
+      if (_lineRangesCache.isNotEmpty) _lineRangesCache.clear();
+      return;
+    }
     if (prefix == shortest && previousLength == currentLength) return;
     final int oldChangeEnd = previousLength - suffix;
     final int delta = currentLength - previousLength;
     final List<HighlightRange> shifted = <HighlightRange>[];
+    // 行起点与行长都没变的行，切片结果仍是本帧可用的：按受影响行下界局部
+    // 作废旧条目即可。改动点之后的范围内整体平移，跨越改动点的范围会被裁剪，
+    // 两者所在的行（含跨越范围的起始行）都要重建切片
+    int floorOffset = prefix;
     for (int i = 0; i < _ranges.length; i++) {
       final HighlightRange range = _ranges[i];
       int start = range.start;
@@ -935,10 +963,14 @@ class ReEditorSpanBuilder {
       }
       if (start < 0) start = 0;
       if (end > currentLength) end = currentLength;
-      if (end <= start) continue;
+      if (end <= start) {
+        if (start < floorOffset) floorOffset = start;
+        continue;
+      }
       if (start == range.start && end == range.end) {
         shifted.add(range);
       } else {
+        if (start < floorOffset) floorOffset = start;
         shifted.add(HighlightRange(
           start,
           end,
@@ -952,6 +984,22 @@ class ReEditorSpanBuilder {
       }
     }
     _ranges = shifted;
+    _invalidateLineRangesFrom(_lineIndexOf(floorOffset));
+  }
+
+  /// 按行号下界作废行级切片缓存
+  ///
+  /// 编辑只影响改动点之后的行：整表清空会让连续输入时每一帧都把视口内的行
+  /// 全部重算一遍二分定位与切片分配，而在文末输入时几乎整章切片都仍然有效。
+  void _invalidateLineRangesFrom(int firstLine) {
+    if (_lineRangesCache.isEmpty) return;
+    if (firstLine <= 0) {
+      _lineRangesCache.clear();
+      return;
+    }
+    _lineRangesCache.removeWhere(
+      (int line, _LineRangesEntry entry) => line >= firstLine,
+    );
   }
 
   /// 记录新旧结果的差异映射到行号，供上层只刷新受影响的行
@@ -1028,11 +1076,14 @@ class ReEditorSpanBuilder {
   /// 取指定行内涉及的高亮范围（返回全文偏移，由调用方换算行内偏移）
   List<HighlightRange> _rangesForLine(int index, int lineLength) {
     if (_lineStarts.isEmpty || index < 0 || index >= _lineStarts.length) return const [];
+    // 整章没有高亮范围时逐行建空切片并写进缓存纯属浪费：直接返回共享空表，
+    // 调用方本就会把空切片当成「整行原样输出」
+    if (_ranges.isEmpty) return const [];
+    final int lineStart = _lineStarts[index];
     final _LineRangesEntry? cached = _lineRangesCache[index];
-    if (cached != null && cached.matches(lineLength, _rangesVersion)) {
+    if (cached != null && cached.matches(lineStart, lineLength, _rangesVersion)) {
       return cached.ranges;
     }
-    final int lineStart = _lineStarts[index];
     final int lineEnd = lineStart + lineLength;
     final List<HighlightRange> result = [];
     int i = HighlightRangeResolver.firstOverlappingIndex(_ranges, lineStart);
@@ -1041,7 +1092,8 @@ class ReEditorSpanBuilder {
       i++;
     }
     if (_lineRangesCache.length > 4096) _lineRangesCache.clear();
-    _lineRangesCache[index] = _LineRangesEntry(lineLength, _rangesVersion, result);
+    _lineRangesCache[index] =
+        _LineRangesEntry(lineStart, lineLength, _rangesVersion, result);
     return result;
   }
 
@@ -1090,14 +1142,20 @@ class ReEditorSpanBuilder {
   }
 }
 
-/// 行级切片缓存条目：命中前校验行长与范围版本，避免过期数据着色
+/// 行级切片缓存条目：命中前校验行起点、行长与范围版本，避免过期数据着色
+///
+/// 编辑点之前的行既不换起点也不换长度，切片结果完全可复用；行起点纳入校验后，
+/// 局部失效只需按行号下界丢弃条目，不必整表清空。
 class _LineRangesEntry {
-  const _LineRangesEntry(this.lineLength, this.version, this.ranges);
+  const _LineRangesEntry(this.lineStart, this.lineLength, this.version, this.ranges);
 
+  final int lineStart;
   final int lineLength;
   final int version;
   final List<HighlightRange> ranges;
 
-  bool matches(int otherLength, int otherVersion) =>
-      lineLength == otherLength && version == otherVersion;
+  bool matches(int otherStart, int otherLength, int otherVersion) =>
+      lineStart == otherStart &&
+      lineLength == otherLength &&
+      version == otherVersion;
 }
