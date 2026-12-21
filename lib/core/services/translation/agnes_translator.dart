@@ -31,8 +31,13 @@ class AgnesTranslator {
   /// 单次请求原文上限（日文字符）
   ///
   /// 按次占额度，但单批越大回包越慢，长批尾部也更容易被截断而走降级重发。
-  /// 2000 字是速度与额度的折中：一分钟 9 次请求，可见内容几批内就能出中文。
-  static const int chunkLimit = 2000;
+  /// 2400 字是速度与额度的折中：一分钟 9 次请求，可见内容几批内就能出中文。
+  /// 原先 2000 字时，一话八千字要 5 次请求；提到 2400 后同样一话 4 次就够，
+  /// 请求数降近两成，读者等到的中文也更早。三处上限一起核过：输出侧
+  /// 2400 日文字符译成中文约 2400 余字，加 JSON 包裹 6000 token 上下，
+  /// [maxOutputTokens] 余量够；超时侧单批最长按 2400 字给 180 秒，
+  /// 与 [TranslationService] 的整批上限、[receiveTimeout] 层层留了余量。
+  static const int chunkLimit = 2400;
 
   /// 单次请求输出上限（token），与 [chunkLimit] 成对调整，否则译文被截断
   ///
@@ -241,9 +246,11 @@ class AgnesTranslator {
     final Dio dio = Dio(
       BaseOptions(
         connectTimeout: const Duration(seconds: 10),
-        // 非流式请求要等整段正文生成完才回包：单批 2000 字也常要一两分钟，
-        // 60 秒会把大请求全部判成失败，反而白烧额度
-        receiveTimeout: const Duration(seconds: 180),
+        // 非流式请求要等整段正文生成完才回包：单批 2400 字要一两分钟，
+        // 60 秒会把大请求全部判成失败，反而白烧额度。这里比服务层的整批
+        // 上限再宽 20 秒，让服务层先超时抛出、留下明确的失败原因，
+        // 而不是被 Dio 的原始异常盖掉。
+        receiveTimeout: const Duration(seconds: 200),
         sendTimeout: const Duration(seconds: 15),
         responseType: ResponseType.plain,
         validateStatus: (int? status) => status != null && status < 500,
@@ -327,26 +334,41 @@ class AgnesTranslator {
   }
 
   List<List<_Batch>> _groupBatches(List<String> segments, List<int> indexes) {
-    final List<List<_Batch>> groups = <List<_Batch>>[];
-    List<_Batch> current = <_Batch>[];
-    int chars = 0;
+    // 先把段落展开成片，再按「首次适配」装组：装不下的片跳过，后面的短片
+    // 继续往里填。以前是顺序装批，一段长的正好卡在组尾就另起一组，这一组
+    // 只送出去几百字，额度等于白烧一截——长篇里这种半空组几乎每组都有。
+    // 片按 index 回填，组边界变过也不影响译文归属；同段的多片仍按原顺序
+    // 进组，[_translateGroup] 的缺口定位和整段缺片判定都不受影响。
+    final List<_Batch> pieces = <_Batch>[];
     for (final int index in indexes) {
       final String text = segments[index];
-      final List<String> pieces =
-          text.length <= chunkLimit ? <String>[text] : _splitLong(text);
-      for (final String piece in pieces) {
-        if (current.isNotEmpty &&
-            (chars + piece.length > chunkLimit ||
-                current.length >= maxBatchSegments)) {
-          groups.add(current);
-          current = <_Batch>[];
-          chars = 0;
-        }
-        current.add(_Batch(index, piece));
-        chars += piece.length;
+      if (text.length <= chunkLimit) {
+        pieces.add(_Batch(index, text));
+        continue;
+      }
+      for (final String piece in _splitLong(text)) {
+        pieces.add(_Batch(index, piece));
       }
     }
-    if (current.isNotEmpty) groups.add(current);
+    final List<List<_Batch>> groups = <List<_Batch>>[];
+    List<_Batch> rest = pieces;
+    while (rest.isNotEmpty) {
+      final List<_Batch> current = <_Batch>[];
+      final List<_Batch> next = <_Batch>[];
+      int chars = 0;
+      for (final _Batch piece in rest) {
+        final bool full =
+            chars >= chunkLimit || current.length >= maxBatchSegments;
+        if (full || chars + piece.text.length > chunkLimit) {
+          next.add(piece);
+          continue;
+        }
+        current.add(piece);
+        chars += piece.text.length;
+      }
+      groups.add(current);
+      rest = next;
+    }
     return groups;
   }
 

@@ -86,7 +86,7 @@ class TranslationService with WidgetsBindingObserver {
   /// Dio 的 receiveTimeout 只约束"两次数据之间的间隔"，服务端不断连又不回正文时
   /// 它永远不会触发；这里给整次调用兜一个上限。单批 2000 字生成时间仍比小批长，
   /// 超时留足 150 秒，比它短会把正常的大批请求判成失败。
-  static const Duration _translateTimeout = Duration(seconds: 150);
+  static const Duration _translateTimeout = Duration(seconds: 180);
   /// 用户点「立刻重试」时允许强制复位运行标记的阈值
   static const Duration _retryResetThreshold = Duration(seconds: 20);
   /// 排水静默多久后，状态行改说"没有响应"
