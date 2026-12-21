@@ -337,7 +337,7 @@ class _KakuyomuAuthorPageState extends State<KakuyomuAuthorPage> {
                     KakuyomuStatusBadge(label: work.serialStatusLabel, compact: true),
                   if (work.genreLabel.isNotEmpty)
                     Text(
-                      work.genreLabel,
+                      kakuTranslate(work.genreLabel, force: true),
                       style: context.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
                     ),
                   if (metas.isNotEmpty)

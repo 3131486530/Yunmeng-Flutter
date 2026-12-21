@@ -24,7 +24,13 @@ String kakuTranslate(
   if (text.isEmpty) return text;
   // 不含假名的文本（数字、英文名、已经是中文的）不必占用请求额度
   if (!force && !_kanaPattern.hasMatch(text)) return text;
-  return TranslationService.instance.translateSync(text, priority: priority);
+  // force 要一路传到底：翻译服务自己也有一道"没有汉字就不译"的过滤，
+  // 只在函数入口放行，纯英文的分类名照样会被它挡回来。
+  return TranslationService.instance.translateSync(
+    text,
+    priority: priority,
+    force: force,
+  );
 }
 
 /// 列表卡片里的简介摘录
@@ -66,7 +72,7 @@ bool primeKakuyomuWork(KakuyomuWorkSummary work) {
   }
   kakuTranslate(work.title, priority: true);
   if (work.genreLabel.isNotEmpty) {
-    kakuTranslate(work.genreLabel, priority: true);
+    kakuTranslate(work.genreLabel, priority: true, force: true);
   }
   return true;
 }

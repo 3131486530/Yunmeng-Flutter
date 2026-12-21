@@ -374,7 +374,7 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
         ),
       );
     }
-    return showReadingMode(
+    final Future<void> closed = showReadingMode(
       context,
       bookTitle: _titleText(detail),
       // 顶栏书名同样按译文刷新：作品标题也可能进阅读模式之后才译出来
@@ -385,10 +385,36 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
       // 不用退出重进才看到翻译
       contentRevision: kakuyomuTranslationRevision,
       // 顶栏据此显示「翻译中」：日文不是翻不出来，只是还没轮到
-      isTranslating: () => TranslationService.instance.pendingCount > 0,
+      // 放弃的段落不在队列里，但正文会一直停在日文：一并算进状态，
+      // 让顶栏说清楚是「还在排队」还是「真翻不出来」
+      isTranslating: () =>
+          TranslationService.instance.pendingCount > 0 ||
+          TranslationService.instance.abandonedCount > 0,
       // 光写「翻译中」看不出要等几秒还是几分钟，把队列与额度摆出来
       translateStatus: _readerTranslateStatus,
     );
+    // 退出阅读模式后正文不再有人看：把还没发出去的待译段落撤出队列，
+    // 额度留给真正要读的内容
+    return closed.whenComplete(_releaseReaderTranslation);
+  }
+
+  /// 退出阅读模式后撤掉正文的待译段落
+  ///
+  /// 只处理手上还留着的正文缓存（当前话与预取的前后话）：这些是刚在读或
+  /// 马上要被读的内容，退出后没人看还继续翻，等于白烧每分钟那 9 次请求。
+  /// 别的书的队列与骨架文本（书名、目录标题）不动。
+  void _releaseReaderTranslation() {
+    _readerIndex = -1;
+    final List<String> sources = <String>[];
+    for (final String raw in _prefetchedText.values) {
+      for (final String line in raw.split(RegExp(r'\n+'))) {
+        final String trimmed = line.trim();
+        if (trimmed.isEmpty) continue;
+        sources.add(trimmed);
+      }
+    }
+    if (sources.isEmpty) return;
+    TranslationService.instance.dropPendingSources(sources);
   }
 
   /// 阅读页顶栏的翻译状态：待译段数、下一批的额度等待与剩余额度
@@ -398,7 +424,13 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
   String _readerTranslateStatus() {
     final TranslationService service = TranslationService.instance;
     final int pending = service.pendingCount;
-    if (pending <= 0) return '翻译中';
+    if (pending <= 0) {
+      // 队列空但正文还有日文：那是译了几轮仍译不出来的段落，
+      // 顶栏不能一直写「翻译中」，否则读者会以为再等一会儿就好
+      final int abandoned = service.abandonedCount;
+      if (abandoned <= 0) return '翻译中';
+      return '有 $abandoned 段译不出 · 设置页可立刻重试';
+    }
 
     final List<String> parts = <String>['待译 $pending 段'];
     if (!service.enabled) {
@@ -1027,7 +1059,7 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
         ),
       );
     }
-    addText(kakuTranslate(detail.genreLabel, priority: true));
+    addText(kakuTranslate(detail.genreLabel, priority: true, force: true));
     addText('共${detail.episodeCount}话');
     addText('${detail.characterCount}字');
     if (children.isEmpty) return const SizedBox.shrink();

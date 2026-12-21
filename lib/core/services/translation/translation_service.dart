@@ -447,14 +447,23 @@ class TranslationService with WidgetsBindingObserver {
   ///
   /// [priority] 用于书名、简介、标签、目录标题这类决定页面骨架的短文本，
   /// 它们会插到正文段落前面先翻。
-  String translateSync(String text, {bool priority = false}) {
+  ///
+  /// [force] 让"既没有假名也没有汉字"的短标签也进队列（SF、Web、SNS 这类
+  /// 分类名与状态词）。它们默认被 [_needsTranslation] 挡在门外，界面上就一直
+  /// 挂着英文原样；这类词取值有限、几十次就翻完，翻完进缓存不再花额度。
+  String translateSync(
+    String text, {
+    bool priority = false,
+    bool force = false,
+  }) {
     final String source = text.trim();
     if (source.isEmpty) return text;
     if (!_enabled) return text;
     // 纯标点、符号分隔行、纯数字或拉丁字母段落：不含假名也不含汉字，译了还是
     // 原样。这种段落入队只会烧掉一次请求额度，回来的"译文"和原文一字不差，
     // 又被判成未译，三次之后进放弃列表，把放弃段数弄得很难看。
-    if (!_needsTranslation(source)) return text;
+    // force 的标签是例外：那几个词本来就是要换成中文的。
+    if (!force && !_needsTranslation(source)) return text;
     final String hash = _hashOf(source);
     final String key = '$_fingerprint:$hash';
     // 读出来的译文先就地清洗（剥行首序号与列表符号、去首尾空白）：
@@ -482,10 +491,12 @@ class TranslationService with WidgetsBindingObserver {
   ///
   /// 列表页的简介这类"看得见但不急"的文本用它：详情页译过的完整简介在这里
   /// 直接命中，回到列表就是中文；没译过的就保持原文，不占用翻译额度。
-  String? peekTranslated(String text) {
+  /// [force] 与 [translateSync] 同义：让英文分类名这类无 CJK 的短标签也能
+  /// 读到缓存，否则它们永远只有原文一条路。
+  String? peekTranslated(String text, {bool force = false}) {
     final String source = text.trim();
     if (source.isEmpty) return null;
-    if (!_needsTranslation(source)) return null;
+    if (!force && !_needsTranslation(source)) return null;
     final String hash = _hashOf(source);
     final String key = '$_fingerprint:$hash';
     final String? rawCached = _cache.get(key);
@@ -495,6 +506,29 @@ class TranslationService with WidgetsBindingObserver {
       return cached;
     }
     return _cleanCached(source, _cache.staleOf(hash));
+  }
+
+  /// 把指定原文的待译段落撤出队列，返回撤回段数
+  ///
+  /// 给「离开页面后这些正文不再有人看」用：额度按分钟窗口计（每分钟 9 次请求），
+  /// 退出阅读模式后整章几百段若继续往下跑，等用户打开下一本书，额度已经被
+  /// 没人看的正文吃掉。只撤还没发出去的部分：在途批次撤不回，已译好的缓存
+  /// 也不动，重进时命中缓存直接是中文，没命中的重新入队，不多花一次请求。
+  ///
+  /// 这里刻意不推进 [revision]：通知会让还开着的页面重建并把同一批段落重新
+  /// 排进队列，等于白撤。
+  int dropPendingSources(Iterable<String> sources) {
+    int removed = 0;
+    for (final String text in sources) {
+      final String source = text.trim();
+      if (source.isEmpty) continue;
+      final String key = '$_fingerprint:${_hashOf(source)}';
+      if (_pending.remove(key) == null) continue;
+      _attempts.remove(key);
+      _priority.remove(key);
+      removed += 1;
+    }
+    return removed;
   }
 
   /// 缓存读取时的就地清洗
