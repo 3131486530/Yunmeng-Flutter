@@ -458,12 +458,12 @@ class TranslationService with WidgetsBindingObserver {
   }) {
     final String source = text.trim();
     if (source.isEmpty) return text;
-    if (!_enabled) return text;
-    // 纯标点、符号分隔行、纯数字或拉丁字母段落：不含假名也不含汉字，译了还是
-    // 原样。这种段落入队只会烧掉一次请求额度，回来的"译文"和原文一字不差，
-    // 又被判成未译，三次之后进放弃列表，把放弃段数弄得很难看。
-    // force 的标签是例外：那几个词本来就是要换成中文的。
-    if (!force && !_needsTranslation(source)) return text;
+    if (!_enabled) return localizeSource(text);
+    // 纯标点、符号分隔行、纯数字段落：没有可译的字，译了还是原样。这种段落
+    // 入队只会烧掉一次请求额度，回来的"译文"和原文一字不差，又被判成未译，
+    // 三次之后进放弃列表，把放弃段数弄得很难看。含拉丁字母的照译不误：状态
+    // 面板、技能名整句写成英文的段落以前被这条挡在门外，界面就一直挂英文。
+    if (!force && !_needsTranslation(source)) return localizeSource(text);
     final String hash = _hashOf(source);
     final String key = '$_fingerprint:$hash';
     // 读出来的译文先就地清洗（剥行首序号与列表符号、去首尾空白）：
@@ -484,7 +484,9 @@ class TranslationService with WidgetsBindingObserver {
     // 等于把已经花掉的额度再花一次。
     final String? stale = _cleanCached(source, _cache.staleOf(hash));
     if (stale != null) return stale;
-    return text;
+    // 译文还没到位：原文至少要先归一成简体。原文本身是繁体中文的作品很常见，
+    // 直接吐原文就是满屏繁体，读者一样看不懂。
+    return localizeSource(text);
   }
 
   /// 只查已有译文，不入队
@@ -983,12 +985,42 @@ class TranslationService with WidgetsBindingObserver {
     caseSensitive: false,
   );
 
+  /// 两个以上连续的拉丁字母
+  ///
+  /// 轻小说里状态面板、技能名、数值说明常常整句写成英文（"Mild alcohol
+  /// dependence"、"Physical strength is -2 from status."），源站就是这么写的，
+  /// 日文原文里根本没有可译的假名。以前这类段落被当成"译了也不会变"，一律
+  /// 留在英文，读者看到的就是整块看不懂的字母。要求至少两个连续字母：单字母
+  /// 标记（「A」「x」）多半是表格符号，不值得为它花一次额度。
+  static final RegExp _latinWordPattern = RegExp(r'[A-Za-z]{2,}');
+
   /// 段落里到底有没有可译的字
   ///
-  /// 假名和汉字都在 [_cjkPattern] 的范围内，命中任一就值得发出去；一个都不含
-  /// 说明这段是纯标点（「……」）、符号分隔行（◆◇◆）、纯数字或拉丁字母，
-  /// 译了也不会变，直接返回原文最省额度。
-  static bool _needsTranslation(String source) => _cjkPattern.hasMatch(source);
+  /// 汉字、假名命中任一就值得发出去；整段只有拉丁字母时同样要译——读者只认
+  /// 简体中文，英文段落留着就是看不懂。剩下的是纯标点（「……」）、符号分隔行
+  /// （◆◇◆）与纯数字，译了也不会变，直接返回原文最省额度。
+  static bool _needsTranslation(String source) =>
+      _cjkPattern.hasMatch(source) || _latinWordPattern.hasMatch(source);
+
+  /// 这段文本是否需要翻译
+  ///
+  /// 给轻小说侧的入队门槛复用：那边 [kakuTranslate] 以前自己拿假名正则判一遍，
+  /// 两处规则一旦不同步，服务层放行的段落会在入口就被挡回去（纯英文段落就是
+  /// 这么一直没进过队列）。
+  static bool needsTranslation(String text) => _needsTranslation(text);
+
+  /// 未译文本的原样兜底：繁体字形先归一成简体
+  ///
+  /// 译文没到位、或这段压根不值得送译时，界面显示的是原文。原文可能是繁体
+  /// 中文（不少作品本来就用繁体写），也可能是英文。繁体先过一遍字形归一，
+  /// 至少让读者能读；英文无从归一，只能靠送译解决。
+  /// 含假名的先不动：那是真日文、正等着译文，把它的汉字改成中文字形只会让
+  /// 日文变成半中半日的四不像。
+  static String localizeSource(String source) {
+    if (source.isEmpty) return source;
+    if (_kanaPattern.hasMatch(source)) return source;
+    return AgnesTranslator.normalizeGlyphs(source);
+  }
 
   /// 判断“译了等于没译”
   ///
@@ -1010,8 +1042,12 @@ class TranslationService with WidgetsBindingObserver {
     // 字数骤减：模型把两百字正文换成一句“抱歉，我无法完成”也会通过假名检查，
     // 这种结果一旦进缓存就永久显示这句废话，必须在写缓存前拦掉。
     final String src = source.trim();
-    // 日译中通常还有原文六到九成长度，缩到四分之一基本是没译
-    if (src.length >= 60 && out.length * 4 < src.length) return true;
+    // 日译中通常还有原文六到九成长度，缩到四分之一基本是没译。英文原文的音节
+    // 本来就比中文长，同一句话译成中文常常只剩三分之一，按四分之一判会把正常
+    // 译文反复判成没译、三次后直接丢弃，那段状态面板就永远停在英文。原文里
+    // 没有汉字与假名的（纯拉丁字母），门槛放宽到六分之一。
+    final int shrinkLimit = _cjkPattern.hasMatch(src) ? 4 : 6;
+    if (src.length >= 60 && out.length * shrinkLimit < src.length) return true;
     // 拒译措辞不看原文长度：模型对几十字的对白也可能只回一句「抱歉，我无法翻译」，
     // 这种结果假名是零、字数也不算离谱，只靠「原文够长」的门槛永远拦不到，
     // 一旦写进缓存那一段就永久显示这句废话。要求同时明显短于原文，避免误杀正文里

@@ -1,10 +1,6 @@
 import 'dart:async';
-import 'package:flutter/foundation.dart';
 import 'package:yunmeng/core/models/kakuyomu_models.dart';
 import 'package:yunmeng/core/services/translation/translation_service.dart';
-
-/// 日文假名（平假名 + 片假名）
-final RegExp _kanaPattern = RegExp(r'[\u3040-\u309F\u30A0-\u30FF]');
 
 /// 取一段轻小说文本的译文
 ///
@@ -14,17 +10,22 @@ final RegExp _kanaPattern = RegExp(r'[\u3040-\u309F\u30A0-\u30FF]');
 /// 正文段落前面先翻：每分钟只有 7 次请求，先让页面整体变成中文。
 ///
 /// [force] 给「総合」「恋愛」「連載中」这类全汉字、但没有假名的日文词用。
-/// 默认的假名判定是为了避开数字、英文名和已经是中文的文本，这些词因此
-/// 从来进不了队列；它们数量有限、几十次就全部翻完，命中缓存后不再花额度。
+///
+/// 入队门槛统一走 [TranslationService.needsTranslation]，这里不再自己拿假名
+/// 正则判一遍：以前两层规则不同步，服务层已经放行含拉丁字母的段落，入口却把
+/// 它挡回去，状态面板与技能名那类整句英文的段落永远进不了队列，界面上就一直
+/// 挂着英文。返回原文时同样过一次 [TranslationService.localizeSource]，
+/// 让繁体原文至少先变成简体。
 String kakuTranslate(
   String text, {
   bool priority = false,
   bool force = false,
 }) {
   if (text.isEmpty) return text;
-  // 不含假名的文本（数字、英文名、已经是中文的）不必占用请求额度
-  if (!force && !_kanaPattern.hasMatch(text)) return text;
-  // force 要一路传到底：翻译服务自己也有一道"没有汉字就不译"的过滤，
+  if (!force && !TranslationService.needsTranslation(text)) {
+    return TranslationService.localizeSource(text);
+  }
+  // force 要一路传到底：翻译服务自己还有一道"没有可译的字就不译"的过滤，
   // 只在函数入口放行，纯英文的分类名照样会被它挡回来。
   return TranslationService.instance.translateSync(
     text,
@@ -88,7 +89,7 @@ String kakuTranslateWhenQueueFree(String text, {bool force = false}) {
   final String? cached = TranslationService.instance.peekTranslated(text);
   if (cached != null && cached.isNotEmpty) return cached;
   if (TranslationService.instance.pendingCount >= kakuyomuPrimeQueueLimit) {
-    return text;
+    return TranslationService.localizeSource(text);
   }
   return kakuTranslate(text, priority: true, force: force);
 }
@@ -100,7 +101,8 @@ String kakuTranslateWhenQueueFree(String text, {bool force = false}) {
 String kakuCachedTranslation(String text) {
   final String source = text.trim();
   if (source.isEmpty) return text;
-  return TranslationService.instance.peekTranslated(source) ?? text;
+  return TranslationService.instance.peekTranslated(source) ??
+      TranslationService.localizeSource(text);
 }
 
 /// 赛事介绍这类"整段一处、分段另一处"的文本：先查整段译文，再按段落拼
@@ -129,13 +131,13 @@ String kakuCachedOrParagraphs(
         hit = true;
         buffer.write(one);
       } else {
-        buffer.write(piece);
+        buffer.write(TranslationService.localizeSource(piece));
       }
       buffer.write('\n');
     }
     if (hit) return buffer.toString().trim();
   }
-  if (!enqueue) return text;
+  if (!enqueue) return TranslationService.localizeSource(text);
   return kakuTranslate(source, priority: priority);
 }
 
@@ -148,7 +150,10 @@ String kakuIntroPreview(String introduction, {int maxChars = 120}) {
   final String source = introduction.trim();
   if (source.isEmpty) return source;
   final String? cached = TranslationService.instance.peekTranslated(source);
-  return kakuIntroExcerpt(cached ?? source, maxChars: maxChars);
+  return kakuIntroExcerpt(
+    cached ?? TranslationService.localizeSource(source),
+    maxChars: maxChars,
+  );
 }
 
 /// 译文进度的通知源
