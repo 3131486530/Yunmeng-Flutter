@@ -351,13 +351,26 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
             // 这里只取原始正文，逐段换译文交给 localize：
             // 阅读页在译文就绪时会对同一份原文重新加工，不必再联网取一次
             // 预取过就直接用，省掉一次站点请求
+            // 预取的正文可能是空串（站点改版、会员限定、解析不到正文），
+            // 空串不能当有效正文用：否则正式打开这一话既不报错也不重试，
+            // 界面上只剩一句「本章暂无正文」
             final String? prefetched = _prefetchedText[episodeIndex];
-            // 当前话也留进缓存并挪到最新，翻回来时不用再请求一次
-            final String raw = prefetched ??
-                await KakuyomuApi.instance.fetchEpisodeText(
-                  workId: detail.id,
-                  episodeId: episode.id,
-                );
+            String raw = prefetched != null && prefetched.trim().isNotEmpty
+                ? prefetched
+                : '';
+            if (raw.isEmpty) {
+              // 空串命中过缓存时先摘掉，避免下次又吃到同一个空
+              _prefetchedText.remove(episodeIndex);
+              raw = await KakuyomuApi.instance.fetchEpisodeText(
+                workId: detail.id,
+                episodeId: episode.id,
+              );
+              // 重抓仍是空串就明确报错，交给阅读页显示「点按重试」与原因，
+              // 不要静默当成「这一章本来没内容」
+              if (raw.trim().isEmpty) {
+                throw KakuyomuException('这一话没有取到正文，可能是会员限定内容');
+              }
+            }
             // 当前话正文已到手，顺手把前后几话拉下来预热：下一话连译文一起排，
             // 再往后一话和前一话只缓存正文——正文请求几乎不花额度，
             // 翻译额度留给正在读的这一话和下一话
@@ -486,7 +499,10 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
           workId: detail.id,
           episodeId: episode.id,
         );
-        _rememberPrefetchedText(index, raw);
+        // 空正文不进缓存：站点改版、会员限定或解析不到正文时抓回来就是空串，
+        // 一旦缓存住，正式打开这一话会直接吃空串，既不报错也不重试，
+        // 界面上只剩一句「本章暂无正文」
+        if (raw.trim().isNotEmpty) _rememberPrefetchedText(index, raw);
         if (!translate) return;
         if (TranslationService.instance.pendingCount > _prefetchPendingLimit) {
           return;

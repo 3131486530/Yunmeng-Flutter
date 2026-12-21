@@ -304,6 +304,18 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// 与「这章确实没有内容」区分开
   bool _loadFailed = false;
 
+  /// 最近一次取正文失败的原因（空串表示没有失败）
+  ///
+  /// 只显示一句「点按重试」，读者和排查的人都看不出是网络、超时还是这一话
+  /// 根本取不到内容；把异常摘要一并显示出来，出问题能直接照着定位
+  String _loadError = '';
+
+  /// 最近一次分页异常的原因（空串表示本轮分页正常）
+  String _paginateError = '';
+
+  /// 进入阅读页前的错误块构建器，离开时还原
+  ErrorWidgetBuilder? _previousErrorWidgetBuilder;
+
   /// 顶部栏是否显示
   bool _chromeVisible = false;
 
@@ -404,6 +416,12 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     // 已读章节与续读点无关，没开续读也要读出来给目录用
     _loadReadChapters();
     _loadChapter(_chapterIndex);
+    // 阅读页自带排版与高亮引擎，任何一次 build 抛异常，Flutter 默认都会把出错的
+    // 子树换成灰色方块，屏幕上就是「有背景、没内容」，且不给出任何线索；
+    // 在阅读页生命周期内换成可读的错误块，离开页面时还原全局设置
+    _previousErrorWidgetBuilder = ErrorWidget.builder;
+    ErrorWidget.builder = (FlutterErrorDetails details) =>
+        _ReaderErrorBox(details);
   }
 
   @override
@@ -453,8 +471,62 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     setState(() {});
   }
 
+  /// 还原进入阅读页前的错误块构建器
+  void _restoreErrorWidget() {
+    final ErrorWidgetBuilder? previous = _previousErrorWidgetBuilder;
+    if (previous == null) return;
+    _previousErrorWidgetBuilder = null;
+    ErrorWidget.builder = previous;
+  }
+
+  /// 兜底分页用的段落起始偏移，与 [ReaderPaginator] 的算法保持一致
+  List<int> _fallbackParagraphStarts(List<String> paragraphs) {
+    final List<int> starts = List<int>.filled(paragraphs.length, 0);
+    int offset = 0;
+    for (int i = 0; i < paragraphs.length; i++) {
+      starts[i] = offset;
+      offset += paragraphs[i].length + 1;
+    }
+    return starts;
+  }
+
+  /// 排版失败时的兜底分页：按固定段数切页，不量行高
+  ///
+  /// 行高为 0 只影响页面利用率，不影响出字；宁可一页挤几段，
+  /// 也要让这一章的正文看得见，而不是整页只剩背景
+  List<ReaderPageSlice> _fallbackPages(List<String> paragraphs) {
+    if (paragraphs.isEmpty) {
+      return <ReaderPageSlice>[
+        const ReaderPageSlice(blocks: <ReaderBlock>[], hasTitle: false),
+      ];
+    }
+    const int perPage = 24;
+    final List<ReaderPageSlice> pages = <ReaderPageSlice>[];
+    for (int i = 0; i < paragraphs.length; i += perPage) {
+      final int end = i + perPage < paragraphs.length
+          ? i + perPage
+          : paragraphs.length;
+      pages.add(
+        ReaderPageSlice(
+          blocks: <ReaderBlock>[
+            for (int j = i; j < end; j++)
+              ReaderBlock(
+                paragraphIndex: j,
+                start: 0,
+                end: paragraphs[j].length,
+                height: 0,
+              ),
+          ],
+          hasTitle: i == 0,
+        ),
+      );
+    }
+    return pages;
+  }
+
   @override
   void dispose() {
+    _restoreErrorWidget();
     _savePosition();
     _rootFocusNode.dispose();
     // 先摘掉内容版本监听与合并定时器，避免销毁后回调继续 setState
@@ -595,7 +667,9 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                                               vertical: 12,
                                             ),
                                             child: Text(
-                                              '正文加载失败，点按重试',
+                                              _loadError.isEmpty
+                                                  ? '正文加载失败，点按重试'
+                                                  : '正文加载失败，点按重试\n$_loadError',
                                               textAlign: TextAlign.center,
                                               style: TextStyle(
                                                 fontFamily:
@@ -615,20 +689,57 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                                     // 读者分不清是在加载还是这章真没内容
                                     else if (_contentEmpty)
                                       Positioned.fill(
-                                        child: IgnorePointer(
-                                          child: Center(
-                                            child: Text(
-                                              '本章暂无正文',
-                                              style: TextStyle(
-                                                fontFamily:
-                                                    SettingsService
-                                                        .instance
-                                                        .fontFamily,
-                                                fontSize: 14,
-                                                color: ColorUtils.getFontColorForTheme(
-                                                  context,
-                                                ).withValues(alpha: 0.5),
+                                        child: Center(
+                                          child: GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: _reloadCurrentChapter,
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 24,
+                                                    vertical: 12,
+                                                  ),
+                                              child: Text(
+                                                '本章暂无正文，点按重新抓取',
+                                                textAlign: TextAlign.center,
+                                                style: TextStyle(
+                                                  fontFamily:
+                                                      SettingsService
+                                                          .instance
+                                                          .fontFamily,
+                                                  fontSize: 14,
+                                                  color:
+                                                      ColorUtils.getFontColorForTheme(
+                                                        context,
+                                                      ).withValues(alpha: 0.5),
+                                                ),
                                               ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    // 排版兜底生效时正文用的是简单分页，把异常摘要
+                                    // 贴在底部：不拦截手势，也不遮住正文
+                                    if (_paginateError.isNotEmpty)
+                                      Positioned(
+                                        left: 12,
+                                        right: 12,
+                                        bottom: 8,
+                                        child: IgnorePointer(
+                                          child: Text(
+                                            '排版异常：$_paginateError',
+                                            maxLines: 3,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontFamily:
+                                                  SettingsService
+                                                      .instance
+                                                      .fontFamily,
+                                              fontSize: 11,
+                                              color:
+                                                  ColorUtils.getFontColorForTheme(
+                                                    context,
+                                                  ).withValues(alpha: 0.5),
                                             ),
                                           ),
                                         ),
@@ -737,6 +848,8 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       setState(() {
         _loading = true;
         _loadFailed = false;
+        // 上一章的失败原因不能带到这一章，成功或换章后一律清空
+        _loadError = '';
         _chapterIndex = target;
         _content = null;
         _pages = const <ReaderPageSlice>[];
@@ -744,9 +857,10 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       });
       try {
         raw = await widget.chapters[target].loadContent();
-      } catch (_) {
+      } catch (error) {
         raw = '';
         failed = true;
+        _loadError = error.toString();
       }
       // 原始正文单独存一份：译文陆续就绪时对它重新加工即可换出中文
       _cacheRawContent(target, raw);
@@ -1539,24 +1653,36 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     _lastPaginatedTitle = title;
 
     _ranges = _resolveRanges(context, content);
-    final List<ReaderPageSlice> pages = ReaderPaginator.paginate(
-      chapterTitle: title,
-      content: content,
-      ranges: _ranges,
-      bodyStyle: bodyStyle,
-      titleStyle: titleStyle,
-      titleTopMargin: settings.chapterTitleTopMargin,
-      showTitle: settings.showChapterTitle,
-      maxWidth: contentWidth,
-      pageHeight: contentHeight,
-      showSeparator: settings.showLineSeparator,
-      separatorHeight: _separatorHeight,
-      firstLineIndent: _firstLineIndent,
-      onParagraphsResolved: (List<int> starts) {
-        _paragraphs = content.split('\n');
-        _paragraphStarts = starts;
-      },
-    );
+    List<ReaderPageSlice> pages;
+    try {
+      pages = ReaderPaginator.paginate(
+        chapterTitle: title,
+        content: content,
+        ranges: _ranges,
+        bodyStyle: bodyStyle,
+        titleStyle: titleStyle,
+        titleTopMargin: settings.chapterTitleTopMargin,
+        showTitle: settings.showChapterTitle,
+        maxWidth: contentWidth,
+        pageHeight: contentHeight,
+        showSeparator: settings.showLineSeparator,
+        separatorHeight: _separatorHeight,
+        firstLineIndent: _firstLineIndent,
+        onParagraphsResolved: (List<int> starts) {
+          _paragraphs = content.split('\n');
+          _paragraphStarts = starts;
+        },
+      );
+      _paginateError = '';
+    } catch (error) {
+      // 排版自身出错时一个块都落不了页，整章就成了「有背景、没内容」。
+      // 这里退到按段切页、不量行高的简单分页：正文字先显示出来，
+      // 再把异常摘要压在页面底部，能看出是量高、切块还是高亮哪一环出的问题
+      _paragraphs = content.split('\n');
+      _paragraphStarts = _fallbackParagraphStarts(_paragraphs);
+      pages = _fallbackPages(_paragraphs);
+      _paginateError = error.toString();
+    }
     _pages = pages;
     if (_pages.isEmpty) {
       // 当前分页器对空正文也会强制产出一页，这里只是防御未来分页策略变更：
@@ -2677,4 +2803,35 @@ class _DashedLinePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _DashedLinePainter oldDelegate) =>
       oldDelegate.color != color;
+}
+
+/// 阅读页内的错误占位：把异常摘要直接画在屏幕上
+///
+/// Flutter 默认的错误块在 release 下只是一个灰底方块，正文区看上去就是
+/// 「有背景没内容」；换成可读文本，读者能看出这不是这一章没内容，
+/// 反馈问题也能直接带上原因
+class _ReaderErrorBox extends StatelessWidget {
+  const _ReaderErrorBox(this.details);
+
+  final FlutterErrorDetails details;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      color: const Color(0xFFF2F2F2),
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(16),
+      child: SingleChildScrollView(
+        child: Text(
+          '阅读页渲染异常\n${details.exceptionAsString()}',
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontSize: 13,
+            height: 1.4,
+            color: Color(0xFFB00020),
+          ),
+        ),
+      ),
+    );
+  }
 }
