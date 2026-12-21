@@ -72,6 +72,27 @@ class HighlightComputeRequest {
 
   /// 敏感词表（已统一转小写）
   final List<String> sensitiveWords;
+
+  /// 复制一份只把正文清空的请求
+  ///
+  /// 正文改走增量后不必再随请求带一份整章全文，否则主 isolate 每次输入都要把
+  /// 几十万字拷一遍，增量就白做了；规则字段与 [signature] 原样保留，worker 侧
+  /// 编译缓存照旧命中。
+  HighlightComputeRequest get withoutText => HighlightComputeRequest(
+        signature: signature,
+        text: '',
+        dialogueEnabled: dialogueEnabled,
+        dialogueColor: dialogueColor,
+        highlightBold: highlightBold,
+        ctrlPressed: ctrlPressed,
+        outlineKeywords: outlineKeywords,
+        outlineColors: outlineColors,
+        customEnabled: customEnabled,
+        customItems: customItems,
+        sensitiveEnabled: sensitiveEnabled,
+        sensitiveColor: sensitiveColor,
+        sensitiveWords: sensitiveWords,
+      );
 }
 
 /// 一次全文高亮解析的输出
@@ -91,6 +112,36 @@ class HighlightComputeResult {
   final List<int> outlineStarts;
   final List<int> outlineEnds;
   final List<String> outlineKeywords;
+}
+
+/// 正文增量：worker 侧留一份镜像，主线程只发公共前后缀之间的那一段
+///
+/// 每敲一个字都整章重发的话，几十万字正文要跨 isolate 整份拷一遍；增量只带改
+/// 动部分。[baseRev] 与 worker 当前镜像版本不符时说明中间漏了一步，由 worker
+/// 回空标记、主线程重置镜像后全量重发，保证结果不会建立在错误正文上。
+class HighlightTextPatch {
+  const HighlightTextPatch({
+    required this.baseRev,
+    required this.newRev,
+    required this.prefixLength,
+    required this.suffixLength,
+    required this.insertText,
+  });
+
+  /// 增量所基于的镜像版本
+  final int baseRev;
+
+  /// 应用增量后的镜像版本
+  final int newRev;
+
+  /// 与镜像相同的公共前缀长度，按 UTF-16 码元计
+  final int prefixLength;
+
+  /// 与镜像相同的公共后缀长度，不与前缀重叠
+  final int suffixLength;
+
+  /// 公共前后缀之间新增的正文
+  final String insertText;
 }
 
 /// 已编译的规则缓存
@@ -164,8 +215,12 @@ _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
 ///
 /// 可在主 isolate 直接调用，也可在后台 worker 内调用；两条路径共用同一实现，
 /// 保证后台算出的范围与同步算出的完全一致。
-HighlightComputeResult computeHighlightRanges(HighlightComputeRequest request) {
-  final String text = request.text;
+HighlightComputeResult computeHighlightRanges(
+  HighlightComputeRequest request, {
+  String? textOverride,
+}) {
+  // worker 侧正文由镜像拼出来，不再随请求传输；同步降级路径仍用请求自带的全文
+  final String text = textOverride ?? request.text;
   final List<HighlightRange> ranges = <HighlightRange>[];
   final List<int> outlineStarts = <int>[];
   final List<int> outlineEnds = <int>[];
@@ -415,6 +470,41 @@ List<int> _unpackInts(Object? payload) {
   throw StateError('高亮解析结果缺少偏移数组');
 }
 
+/// worker 报正文镜像版本对不上
+///
+/// 镜像已重置、下一次会自动全量重发，不能算成 worker 计算失败：否则几次协议
+/// 抖动就会把后台解析永久关掉，又退回主线程解析全文。
+class _TextMirrorMismatch implements Exception {
+  const _TextMirrorMismatch();
+}
+
+/// 两段正文的公共前缀长度，按 UTF-16 码元比较，不做逐字解码
+int _commonPrefixLength(String previous, String next) {
+  final int limit =
+      previous.length < next.length ? previous.length : next.length;
+  int index = 0;
+  while (index < limit &&
+      previous.codeUnitAt(index) == next.codeUnitAt(index)) {
+    index++;
+  }
+  return index;
+}
+
+/// 公共后缀长度；从 [prefix] 之后开始算，不与前缀重叠，否则全文删光时会拼出
+/// 重复片段，高亮区间整体错位
+int _commonSuffixLength(String previous, String next, int prefix) {
+  final int shorter =
+      previous.length < next.length ? previous.length : next.length;
+  final int limit = shorter - prefix;
+  int index = 0;
+  while (index < limit &&
+      previous.codeUnitAt(previous.length - 1 - index) ==
+          next.codeUnitAt(next.length - 1 - index)) {
+    index++;
+  }
+  return index;
+}
+
 /// 后台 worker 入口
 ///
 /// 顶层函数，不接受任何闭包上下文；收到请求后在自身 isolate 内解析，
@@ -425,6 +515,11 @@ void _highlightWorkerEntry(SendPort toMain) {
   // 主线程已放弃的序号水位：消息排队期间正文又被改过，这条结果已经没人要，
   // 直接跳过，把时间让给最新的那次请求
   int dropBelow = 0;
+  // 正文镜像：增量落地后 worker 自己就有一份最新全文，主 isolate 不必每敲一个
+  // 字都把整章正文拷过来
+  String mirrored = '';
+  int mirroredRev = 0;
+  bool mirroredValid = false;
   port.listen((dynamic message) {
     if (message is! List || message.length < 2) return;
     if (message.length > 2 && message[2] is int) {
@@ -432,11 +527,50 @@ void _highlightWorkerEntry(SendPort toMain) {
       if (hint > dropBelow) dropBelow = hint;
     }
     final int seq = message[0] as int;
-    if (seq < dropBelow) return;
     final HighlightComputeRequest request =
         message[1] as HighlightComputeRequest;
+    // 镜像必须无条件跟上，哪怕这次请求已经过期：漏掉一步之后每条增量都对不上
+    // rev，后面全部退化成全量重发，增量等于白做
+    final Object? payload = message.length > 3 ? message[3] : null;
+    final String? text;
+    if (payload is HighlightTextPatch) {
+      final bool usable = mirroredValid &&
+          payload.baseRev == mirroredRev &&
+          payload.prefixLength >= 0 &&
+          payload.suffixLength >= 0 &&
+          payload.prefixLength + payload.suffixLength <= mirrored.length;
+      if (!usable) {
+        // 版本对不上说明镜像与主线程不同步，回空标记让主线程重置后全量重发，
+        // 宁可贵一次也不能拿错的正文算出一堆错位的高亮区间
+        toMain.send(<Object?>[seq, null]);
+        return;
+      }
+      final String head = mirrored.substring(0, payload.prefixLength);
+      final String tail = payload.suffixLength == 0
+          ? ''
+          : mirrored.substring(mirrored.length - payload.suffixLength);
+      mirrored = head + payload.insertText + tail;
+      mirroredRev = payload.newRev;
+      mirroredValid = true;
+      text = mirrored;
+    } else if (payload is int) {
+      // 全量：正文随请求带过来，顺带把镜像重置到这个版本
+      mirrored = request.text;
+      mirroredRev = payload;
+      mirroredValid = true;
+      text = mirrored;
+    } else {
+      text = null;
+    }
+    if (seq < dropBelow) return;
+    if (text == null) {
+      // 协议对不上时按失败回包，由主 isolate 降级为同步计算
+      toMain.send(<Object?>[seq, null]);
+      return;
+    }
     try {
-      final HighlightComputeResult result = computeHighlightRanges(request);
+      final HighlightComputeResult result =
+          computeHighlightRanges(request, textOverride: text);
       toMain.send(<Object>[
         seq,
         _packRanges(result.ranges),
@@ -471,6 +605,18 @@ class HighlightRangeExecutor {
   SendPort? _sendPort;
   Future<void>? _starting;
   int _seq = 0;
+
+  /// 已发给 worker 的正文镜像：下一次只发公共前后缀之外的编辑增量
+  String _mirrorText = '';
+
+  /// 镜像版本，与 worker 侧镜像版本一一对应，对不上就全量重发
+  int _mirrorRev = 0;
+
+  /// 镜像是否可信：worker 换过、请求超时或回包对不上时置假，下一次走全量
+  bool _mirrorValid = false;
+
+  /// 镜像版本号的自增值，只增不减，避免复用旧 rev 让 worker 误判为命中
+  int _nextTextRev = 0;
 
   /// 后台 isolate 确实不可用（spawn 失败，或连续多次计算异常）时置位，
   /// 之后一直走同步解析，避免每敲一个字都去重试一次启动
@@ -571,8 +717,36 @@ class HighlightRangeExecutor {
           Completer<HighlightComputeResult>();
       _pending[seq] = completer;
       // 第三位是作废水位：比本序号更早的请求主线程都已放弃，worker 不必再算，
-      // 免得过期请求占着 worker 把后面的请求一起拖到超时
-      port.send(<Object>[seq, request, seq - 1]);
+      // 免得过期请求占着 worker 把后面的请求一起拖到超时；
+      // 第四位是正文：镜像可用时只发公共前后缀之外的编辑增量
+      final int textRev = ++_nextTextRev;
+      final Object? textPayload;
+      final HighlightComputeRequest outgoing;
+      if (_mirrorValid) {
+        final int prefix = _commonPrefixLength(_mirrorText, request.text);
+        final int suffix =
+            _commonSuffixLength(_mirrorText, request.text, prefix);
+        textPayload = HighlightTextPatch(
+          baseRev: _mirrorRev,
+          newRev: textRev,
+          prefixLength: prefix,
+          suffixLength: suffix,
+          insertText: request.text.substring(
+            prefix,
+            request.text.length - suffix,
+          ),
+        );
+        outgoing = request.withoutText;
+      } else {
+        textPayload = textRev;
+        outgoing = request;
+      }
+      // 镜像当场记账：这次请求就算随后超时降级，worker 侧也已落到同一版本，
+      // 下一次必须按「已发出」的正文算增量，不能因为降级就错位
+      _mirrorText = request.text;
+      _mirrorRev = textRev;
+      _mirrorValid = true;
+      port.send(<Object>[seq, outgoing, seq - 1, textPayload]);
       final Duration budget = _timeoutFor(request.text.length);
       final HighlightComputeResult result =
           await completer.future.timeout(budget);
@@ -590,10 +764,13 @@ class HighlightRangeExecutor {
         _restart();
       }
       return computeHighlightRanges(request);
-    } catch (_) {
-      _consecutiveFailures++;
-      if (_consecutiveFailures >= _maxConsecutiveFailures) {
-        _unavailable = true;
+    } catch (error) {
+      // 正文版本对不上属于协议层重试，不算 worker 算出错
+      if (error is! _TextMirrorMismatch) {
+        _consecutiveFailures++;
+        if (_consecutiveFailures >= _maxConsecutiveFailures) {
+          _unavailable = true;
+        }
       }
       return computeHighlightRanges(request);
     } finally {
@@ -718,12 +895,16 @@ class HighlightRangeExecutor {
       rethrow;
     }
     _sendPort = port;
+    // 新 worker 的镜像是空的，之前的进度作废，下一次走全量
+    _resetMirror();
   }
 
   /// worker 退出或抛异常：清掉端口、结算等待中的请求，并按需重启
   void _onWorkerDown(dynamic message) {
     if (_workerDown) return;
     _workerDown = true;
+    // 进程没了，镜像同步进度一起作废
+    _resetMirror();
     if (message is List && message.isNotEmpty) {
       debugPrint('高亮 worker 异常退出: ${message.first}');
     }
@@ -771,6 +952,14 @@ class HighlightRangeExecutor {
     _sendPort = null;
     _starting = null;
     _workerDown = false;
+    _resetMirror();
+  }
+
+  /// 镜像作废：下一次请求改为全量发送，worker 侧收到全量后也重建镜像
+  void _resetMirror() {
+    _mirrorValid = false;
+    _mirrorText = '';
+    _mirrorRev = 0;
   }
 
   /// 卡死后的重启：杀掉并结算在飞请求，下一次请求会重新 spawn
@@ -788,7 +977,16 @@ class HighlightRangeExecutor {
     _pending.remove(seq);
     // worker 回包缺项说明协议对不上，按失败处理，别让越界访问抛到端口回调里
     if (message[1] is! TransferableTypedData || message.length < 6) {
-      if (!completer.isCompleted) completer.completeError(StateError('高亮解析失败'));
+      // 空标记多半是 worker 报正文 rev 对不上，镜像已经错位，重置后下次全量；
+      // 其余缺项是协议错误，仍按普通失败累计，避免一直白发请求
+      _resetMirror();
+      if (!completer.isCompleted) {
+        completer.completeError(
+          message[1] == null
+              ? const _TextMirrorMismatch()
+              : StateError('高亮解析失败'),
+        );
+      }
       return;
     }
     if (completer.isCompleted) return;
