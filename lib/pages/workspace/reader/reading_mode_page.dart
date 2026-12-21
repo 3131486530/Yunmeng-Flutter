@@ -421,7 +421,22 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     // 在阅读页生命周期内换成可读的错误块，离开页面时还原全局设置
     _previousErrorWidgetBuilder = ErrorWidget.builder;
     ErrorWidget.builder = (FlutterErrorDetails details) =>
-        _ReaderErrorBox(details);
+        _ReaderErrorBox(details, debugInfo: _debugSnapshot());
+  }
+
+  /// 报错时的页面状态快照
+  ///
+  /// release 包里看不出异常来自哪一环，把当前章节、正文长度、分页产出与高亮
+  /// 条数一起画出来，就能直接判断是正文没取到、分页没出块，还是高亮解析出错
+  String _debugSnapshot() {
+    int blocks = 0;
+    for (final ReaderPageSlice page in _pages) {
+      blocks += page.blocks.length;
+    }
+    final String content = _content ?? '';
+    return '章#${_chapterIndex + 1} 正文${content.length}字 '
+        '页${_pages.length} 块$blocks 高亮${_ranges.length} '
+        '段落${_paragraphs.length}';
   }
 
   @override
@@ -642,7 +657,13 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                       80.0,
                       constraints.maxHeight - _topPadding - _bottomPadding,
                     );
-                    _ensurePaginated(context, contentWidth, contentHeight);
+                    try {
+                      _ensurePaginated(context, contentWidth, contentHeight);
+                    } catch (error) {
+                      // 分页链路自己抛错时不能让它冒到 build：冒上去这一屏就被
+                      // 错误块整片顶掉，一个字都出不来。记下原因，正文照常渲染
+                      _paginateError = '分页失败：$error';
+                    }
 
                     return Stack(
                       children: <Widget>[
@@ -1652,7 +1673,18 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     _paginationSignature = signature;
     _lastPaginatedTitle = title;
 
-    _ranges = _resolveRanges(context, content);
+    // 高亮解析（对话高亮、自定义关键词、大纲关键词）同样在 build 阶段同步跑，
+    // 任一处抛错都会把整页排版打断；正文优先，解析失败就按无高亮继续分页，
+    // 原因记在页面底部，既不影响出字，也能看出是哪一环出的问题
+    String rangeError = '';
+    List<HighlightRange> ranges;
+    try {
+      ranges = _resolveRanges(context, content);
+    } catch (error) {
+      ranges = const <HighlightRange>[];
+      rangeError = '高亮解析失败：$error';
+    }
+    _ranges = ranges;
     List<ReaderPageSlice> pages;
     try {
       pages = ReaderPaginator.paginate(
@@ -1673,7 +1705,7 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
           _paragraphStarts = starts;
         },
       );
-      _paginateError = '';
+      _paginateError = rangeError;
     } catch (error) {
       // 排版自身出错时一个块都落不了页，整章就成了「有背景、没内容」。
       // 这里退到按段切页、不量行高的简单分页：正文字先显示出来，
@@ -1681,7 +1713,9 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       _paragraphs = content.split('\n');
       _paragraphStarts = _fallbackParagraphStarts(_paragraphs);
       pages = _fallbackPages(_paragraphs);
-      _paginateError = error.toString();
+      _paginateError = rangeError.isEmpty
+          ? error.toString()
+          : '$rangeError\n$error';
     }
     _pages = pages;
     if (_pages.isEmpty) {
@@ -1956,6 +1990,10 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
 
   /// 单页内容
   Widget _buildPage(BuildContext context, int index) {
+    // 重新分页后页数可能变少，PageView 手里还留着旧下标时会回调到越界位置
+    if (index < 0 || index >= _pages.length) {
+      return const SizedBox.shrink();
+    }
     final ReaderPageSlice page = _pages[index];
 
     final SettingsService settings = SettingsService.instance;
@@ -1964,6 +2002,26 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     final TextAlign titleAlign = settings.isChapterTitleLeftAligned
         ? TextAlign.left
         : TextAlign.center;
+
+    final List<Widget> pageChildren = <Widget>[];
+    if (page.hasTitle && settings.showChapterTitle) {
+      pageChildren.add(
+        Padding(
+          padding: EdgeInsets.only(top: settings.chapterTitleTopMargin),
+          child: Text(_chapterTitle, style: titleStyle, textAlign: titleAlign),
+        ),
+      );
+    }
+    try {
+      for (final ReaderBlock block in page.blocks) {
+        pageChildren.add(_buildBlock(context, block, bodyStyle));
+      }
+    } catch (error) {
+      // 某一页排版出错时退到整章纯文本，读者至少能接着往下读
+      pageChildren
+        ..clear()
+        ..add(Text(_content ?? '', style: bodyStyle));
+    }
 
     return SingleChildScrollView(
       physics: const NeverScrollableScrollPhysics(),
@@ -1975,19 +2033,7 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          if (page.hasTitle && settings.showChapterTitle)
-            Padding(
-              padding: EdgeInsets.only(top: settings.chapterTitleTopMargin),
-              child: Text(
-                _chapterTitle,
-                style: titleStyle,
-                textAlign: titleAlign,
-              ),
-            ),
-          for (final ReaderBlock block in page.blocks)
-            _buildBlock(context, block, bodyStyle),
-        ],
+        children: pageChildren,
       ),
     );
   }
@@ -2012,25 +2058,31 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
             : 0) +
         start;
 
-    final Widget textWidget = Text.rich(
-      TextSpan(
-        style: bodyStyle,
-        children: ReaderPaginator.buildSpans(
-          text: text,
-          startOffset: startOffset,
-          ranges: _ranges,
-          baseStyle: bodyStyle,
-          // 只有段落首块带首行缩进
-          indentPrefix: block.start == 0 ? _firstLineIndent : '',
-          // 块首紧跟在句读标点之后时，首字符依然是句首
-          leadAtStart:
-              start == 0 ||
-              SentenceLeadStyle.isBreakCodeUnit(
-                paragraph.codeUnitAt(start - 1),
-              ),
+    Widget textWidget;
+    try {
+      textWidget = Text.rich(
+        TextSpan(
+          style: bodyStyle,
+          children: ReaderPaginator.buildSpans(
+            text: text,
+            startOffset: startOffset,
+            ranges: _ranges,
+            baseStyle: bodyStyle,
+            // 只有段落首块带首行缩进
+            indentPrefix: block.start == 0 ? _firstLineIndent : '',
+            // 块首紧跟在句读标点之后时，首字符依然是句首
+            leadAtStart:
+                start == 0 ||
+                SentenceLeadStyle.isBreakCodeUnit(
+                  paragraph.codeUnitAt(start - 1),
+                ),
+          ),
         ),
-      ),
-    );
+      );
+    } catch (error) {
+      // 高亮切片或句首样式出问题时只丢这一段的花色，不把整页变成错误块
+      textWidget = Text(text, style: bodyStyle);
+    }
 
     // 听书时当前朗读段落铺一层底色作为选中态；长按选中的段落同样铺底色。
     // 只画背景、不加内外边距与描边，分页测量不受影响，多行段落也是一整条连续底。
@@ -2811,22 +2863,55 @@ class _DashedLinePainter extends CustomPainter {
 /// 「有背景没内容」；换成可读文本，读者能看出这不是这一章没内容，
 /// 反馈问题也能直接带上原因
 class _ReaderErrorBox extends StatelessWidget {
-  const _ReaderErrorBox(this.details);
+  const _ReaderErrorBox(this.details, {this.debugInfo});
 
   final FlutterErrorDetails details;
 
+  /// 页面状态快照，便于在没有日志的 release 包里判断出错环节
+  final String? debugInfo;
+
+  /// 堆栈里与本项目相关的帧
+  ///
+  /// release 包里只有异常类型没有位置，截图反馈时看不出是哪一行；把项目自身
+  /// 的几帧一并画出来，问题就能直接对着行号改
+  static String _stackSummary(StackTrace? stack) {
+    if (stack == null) return '';
+    final List<String> all = stack
+        .toString()
+        .split('\n')
+        .where((String line) => line.trim().isNotEmpty)
+        .toList();
+    // 优先展示本项目的帧；异常出在第三方包或框架里时退到原始前几帧
+    List<String> frames = all
+        .where((String line) => line.contains('package:yunmeng/'))
+        .take(6)
+        .toList();
+    if (frames.isEmpty) frames = all.take(6).toList();
+    if (frames.isEmpty) return '';
+    return '\n\n${frames.join('\n')}';
+  }
+
   @override
   Widget build(BuildContext context) {
+    final StringBuffer buffer = StringBuffer()
+      ..writeln('阅读页渲染异常')
+      ..writeln(details.exceptionAsString());
+    final String stack = _stackSummary(details.stack);
+    if (stack.isNotEmpty) buffer.writeln(stack);
+    final String info = debugInfo ?? '';
+    if (info.isNotEmpty) buffer.writeln(info);
+    final String message = buffer.toString().trimRight();
+
     return Container(
       color: const Color(0xFFF2F2F2),
       alignment: Alignment.center,
       padding: const EdgeInsets.all(16),
       child: SingleChildScrollView(
         child: Text(
-          '阅读页渲染异常\n${details.exceptionAsString()}',
+          message,
           textAlign: TextAlign.center,
           style: const TextStyle(
-            fontSize: 13,
+            fontSize: 12,
             height: 1.4,
             color: Color(0xFFB00020),
           ),
