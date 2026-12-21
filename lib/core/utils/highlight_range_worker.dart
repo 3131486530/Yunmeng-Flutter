@@ -723,7 +723,11 @@ HighlightComputeResult computeHighlightRanges(
       // 预分配后直接按下标写值，不再经 generate 的闭包逐条回调；表体复用，
       // 本次只重写前 hitCount 项
       final List<int> hitOrder = _outlineHitOrder;
-      if (hitOrder.length != hitCount) {
+      // 同上：非空 List<int> 放大 length 会抛 null 转 int，扩容走 addAll 补 0
+      final int hitOrderLength = hitOrder.length;
+      if (hitOrderLength < hitCount) {
+        hitOrder.addAll(List<int>.filled(hitCount - hitOrderLength, 0));
+      } else if (hitOrderLength > hitCount) {
         hitOrder.length = hitCount;
       }
       for (int i = 0; i < hitCount; i++) {

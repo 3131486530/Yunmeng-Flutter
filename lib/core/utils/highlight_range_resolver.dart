@@ -543,6 +543,19 @@ class HighlightRangeResolver {
         (unit >= 0xFF5B && unit <= 0xFF65);
   }
 
+  /// 把复用缓冲调整到恰好 [count] 个槽位
+  ///
+  /// 非空 `List<int>` 放大 length 时新槽由 null 填充，运行期直接抛
+  /// 「type 'Null' is not a subtype of type 'int'」；因此扩容补 0、缩容才改 length。
+  static void _sizeMergeBuffer(List<int> buffer, int count) {
+    final int length = buffer.length;
+    if (length < count) {
+      buffer.addAll(List<int>.filled(count - length, 0));
+    } else if (length > count) {
+      buffer.length = count;
+    }
+  }
+
   /// 合并带颜色的范围，处理重叠区域（高优先级覆盖低优先级）
   ///
   /// 使用扫描线算法：按所有边界点把文本切成不重叠的小段，每段取覆盖它的
@@ -562,8 +575,11 @@ class HighlightRangeResolver {
     final int mask = (1 << shift) - 1;
     final List<int> byStart = _mergeByStart;
     final List<int> byEnd = _mergeByEnd;
-    if (byStart.length != count) byStart.length = count;
-    if (byEnd.length != count) byEnd.length = count;
+    // 非空 List<int> 直接放大 length 会用 null 填新槽，运行期抛
+    // 「type 'Null' is not a subtype of type 'int'」，整帧合成就废了；扩容只能
+    // 走 addAll 补 0，缩容才允许直接改 length
+    _sizeMergeBuffer(byStart, count);
+    _sizeMergeBuffer(byEnd, count);
     for (int i = 0; i < count; i++) {
       final HighlightRange range = input[i];
       byStart[i] = (range.start << shift) | i;
