@@ -2340,33 +2340,20 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                               color: color,
                             ),
                           ),
-                          Row(
-                            children: <Widget>[
-                              Flexible(
-                                child: Text(
-                                  _chapterTitle,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontFamily:
-                                        SettingsService.instance.fontFamily,
-                                    fontSize: 13,
-                                    color: color.withValues(alpha: 0.6),
-                                  ),
-                                ),
-                              ),
-                              // 后台还在译：挂一个小标，读者知道日文只是还没轮到
-                              if (_translating) ...<Widget>[
-                                const SizedBox(width: 6),
+                          // 顶栏不再显示章名：章名会挤占这一行，把待译状态压到
+                          // 只剩几个字。章名在页内标题和目录里都能看到，
+                          // 这里整行让给翻译状态。
+                          if (_translating)
+                            Row(
+                              children: <Widget>[
                                 Icon(
                                   Icons.translate_rounded,
                                   size: 12,
                                   color: color.withValues(alpha: 0.45),
                                 ),
-                                const SizedBox(width: 3),
-                                // 状态文案会带待译段数与等待秒数，章名很长时
-                                // 必须能截断，否则整行溢出
-                                Flexible(
+                                const SizedBox(width: 4),
+                                // 状态文案会带待译段数与等待秒数，能占满整行
+                                Expanded(
                                   child: Text(
                                     _translateStatusText,
                                     maxLines: 1,
@@ -2374,24 +2361,17 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                                     style: TextStyle(
                                       fontFamily:
                                           SettingsService.instance.fontFamily,
-                                      fontSize: 11,
-                                      color: color.withValues(alpha: 0.45),
+                                      fontSize: 11.5,
+                                      color: color.withValues(alpha: 0.55),
                                     ),
                                   ),
                                 ),
                               ],
-                            ],
-                          ),
+                            ),
                         ],
                       ),
                     ),
-                    IconButton(
-                      iconSize: 28,
-                      onPressed: _openTypographySheet,
-                      icon: const Icon(Icons.text_fields_rounded),
-                      color: color,
-                      tooltip: '排版',
-                    ),
+                    // 排版入口移到目录面板标题行，顶栏只留听书与目录
                     IconButton(
                       iconSize: 28,
                       onPressed: _toggleTts,
@@ -2526,6 +2506,25 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                             color: color.withValues(alpha: 0.6),
                           ),
                         ),
+                      const SizedBox(width: 6),
+                      // 排版从顶栏挪到这里：顶栏要留给待译状态
+                      IconButton(
+                        iconSize: 22,
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(),
+                        onPressed: () {
+                          Navigator.of(sheetContext).pop();
+                          // 目录面板收起后再开排版，避免两个底部弹层叠着
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted) return;
+                            _openTypographySheet();
+                          });
+                        },
+                        icon: const Icon(Icons.text_fields_rounded),
+                        color: color,
+                        tooltip: '排版',
+                      ),
                     ],
                   ),
                 ),
