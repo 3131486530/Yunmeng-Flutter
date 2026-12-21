@@ -393,6 +393,7 @@ HighlightComputeResult computeHighlightRanges(
   HighlightComputeRequest request, {
   String? textOverride,
   HighlightLineStartsHint? lineStartsHint,
+  String? foldedText,
 }) {
   // worker 侧正文由镜像拼出来，不再随请求传输；同步降级路径仍用请求自带的全文
   final String text = textOverride ?? request.text;
@@ -534,6 +535,7 @@ HighlightComputeResult computeHighlightRanges(
           matcher,
           request.sensitiveColor,
           matchedLengths: rules!.sensitiveLengths,
+          foldedText: foldedText,
         ),
       );
     }
@@ -828,6 +830,10 @@ void _highlightWorkerEntry(SendPort toMain) {
   String mirrored = '';
   int mirroredRev = 0;
   bool mirroredValid = false;
+  // 折叠串镜像：正文折成小写后的结果，跟正文镜像按同一个 rev 增量维护。
+  // 敏感词匹配每帧都要一份小写全文，而改动通常只有一小段，没必要整章再折一遍
+  String? folded;
+  int foldedRev = -1;
   // 上一帧行首表：正文每次只改一小段，改动点之前的行首不动、之后的整体平移，
   // 只有跨过改动点的那几行要重扫，不必每帧把整章再扫一遍
   List<int> mirroredLineStarts = const <int>[];
@@ -875,16 +881,55 @@ void _highlightWorkerEntry(SendPort toMain) {
           suffixLength: payload.suffixLength,
         );
       }
+      // 折叠串只在确认属于同一版正文时才做增量，否则留给这一帧整章重折
+      final String? previousFolded =
+          foldedRev == payload.baseRev ? folded : null;
+      final bool foldedUsable =
+          previousFolded != null && previousFolded.length == mirrored.length;
       mirrored = head + payload.insertText + tail;
       mirroredRev = payload.newRev;
       mirroredValid = true;
       text = mirrored;
+      if (foldedUsable) {
+        // 布尔变量不会给可空类型做提升，这里显式取一次非空引用
+        final String previousFoldedText = previousFolded!;
+        final String inserted = payload.insertText.isEmpty
+            ? ''
+            : HighlightRangeResolver.foldText(payload.insertText);
+        final String candidate =
+            previousFoldedText.substring(0, payload.prefixLength) +
+                inserted +
+                (payload.suffixLength == 0
+                    ? ''
+                    : previousFoldedText.substring(
+                        previousFoldedText.length - payload.suffixLength));
+        // 折完仍与正文等长，说明逐码元对齐，下一帧还能继续增量
+        if (candidate.length == mirrored.length) {
+          folded = candidate;
+          foldedRev = payload.newRev;
+        } else {
+          folded = null;
+          foldedRev = -1;
+        }
+      } else {
+        folded = null;
+        foldedRev = -1;
+      }
     } else if (payload is int) {
       // 全量：正文随请求带过来，顺带把镜像重置到这个版本
       mirrored = request.text;
       mirroredRev = payload;
       mirroredValid = true;
       text = mirrored;
+      // 这一帧本来就要折一次，顺手存下来给后面的编辑当增量基线
+      final String foldedText = HighlightRangeResolver.foldText(mirrored);
+      if (foldedText.length == mirrored.length) {
+        folded = foldedText;
+        foldedRev = payload;
+      } else {
+        folded = null;
+        foldedRev = -1;
+      }
     } else {
       text = null;
     }
@@ -899,6 +944,8 @@ void _highlightWorkerEntry(SendPort toMain) {
         request,
         textOverride: text,
         lineStartsHint: lineStartsHint,
+        // 折叠串与正文镜像同属一个 rev 才能用，否则交给解析时整章折叠
+        foldedText: foldedRev == mirroredRev ? folded : null,
       );
       // 行首表缓存跟着这次结果走，版本推进到与正文镜像同一个 rev
       mirroredLineStarts = result.lineStarts;

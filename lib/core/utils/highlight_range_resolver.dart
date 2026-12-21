@@ -173,16 +173,21 @@ class HighlightRangeResolver {
   /// 复用已构建的前缀树解析敏感词范围
   ///
   /// 词库未变时调用方可缓存 [matcher]，避免每敲一个字都重建一次前缀树。
+  /// [foldedText] 是调用方已经折好的等价串（与 [text] 逐码元对齐、长度相同）；
+  /// 后台 worker 自己维护折叠串镜像，编辑时只折改动段，不必每帧整章折叠。
   static List<HighlightRange> resolveSensitiveWordRanges(
     String text,
     KeywordMultiMatcher matcher,
     Color color, {
     List<int>? matchedLengths,
+    String? foldedText,
   }) {
     if (text.isEmpty || matcher.isEmpty) return const <HighlightRange>[];
-    // 正文里没有带大小写映射的码元时（纯中文、日文、韩文与 ASCII 小写字母），
-    // 折叠结果与原串完全一致，跳过 toLowerCase 省掉每帧一次整章字符串分配
-    final String lowerText = _needsCaseFold(text) ? text.toLowerCase() : text;
+    // 折叠串与正文逐码元对齐时直接沿用；对不上就退回归一化折叠
+    final String lowerText =
+        foldedText != null && foldedText.length == text.length
+            ? foldedText
+            : foldText(text);
     // 命中直接写进复用缓冲，不再为每一处命中新建 KeywordHit 再攒成列表：
     // 扁平三元组与对象列表逐项等价，条数由 out.length ~/ 3 得出
     final int hitCount = matcher.findMatchesInto(lowerText, _sensitiveScratch);
@@ -238,6 +243,15 @@ class HighlightRangeResolver {
       growable: false,
     );
   }
+
+  /// 把正文折叠成匹配用的小写串
+  ///
+  /// 没有带大小写映射的码元时直接返回原串：整章 `toLowerCase` 要遍历并新分配
+  /// 一份字符串，而中文小说正文的折叠结果与原串完全一致，这次分配纯属浪费。
+  /// 返回值可能与入参只有大小写之差，也可能长度不同（极少数码元折叠后变成
+  /// 多个码元），调用方要按长度判断能否与正文逐码元对齐。
+  static String foldText(String text) =>
+      _needsCaseFold(text) ? text.toLowerCase() : text;
 
   /// 正文是否含有带大小写映射的码元
   ///
