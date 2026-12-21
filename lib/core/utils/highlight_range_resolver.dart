@@ -172,21 +172,39 @@ class HighlightRangeResolver {
 
   /// 中文引号对定义
   ///
-  /// 支持：双引号 “”、单引号 ‘’、角引号 「」、方括号 【】、书名号 《》、
-  /// 圆括号 （） 与 ()
+  /// 覆盖中文、日文正文里实际会成对出现的全部符号：
+  /// 双引号 “”、单引号 ‘’、角引号 「」、双角引号 『』、方括号 【】、
+  /// 六角括号 〔〕、白方头括号 〖〗、书名号 《》、单书名号 〈〉、
+  /// 圆括号 （） 与 ()、全角括号 ｛｝［］＜＞、半角日文引号 ｢｣、
+  /// 竖排引号 ﹁﹂ 与 ﹃﹄、以及 〝〞。
+  /// 轻小说原文与译文里用哪一对都算对话，缺一对就会出现「同屏有的亮有的不亮」。
   static const List<(String, String)> quotePairs = [
-    ('\u201C', '\u201D'),
-    ('\u2018', '\u2019'),
-    ('\u300C', '\u300D'),
-    ('\u3010', '\u3011'),
-    ('\u300A', '\u300B'),
-    ('\uFF08', '\uFF09'),
+    ('\u201C', '\u201D'), // “ ”
+    ('\u2018', '\u2019'), // ‘ ’
+    ('\u300C', '\u300D'), // 「 」
+    ('\u300E', '\u300F'), // 『 』
+    ('\u3010', '\u3011'), // 【 】
+    ('\u3014', '\u3015'), // 〔 〕
+    ('\u3016', '\u3017'), // 〖 〗
+    ('\u300A', '\u300B'), // 《 》
+    ('\u3008', '\u3009'), // 〈 〉
+    ('\uFF08', '\uFF09'), // （ ）
     ('(', ')'),
+    ('\uFF5B', '\uFF5D'), // ｛ ｝
+    ('\uFF3B', '\uFF3D'), // ［ ］
+    ('\uFF1C', '\uFF1E'), // ＜ ＞
+    ('\uFF62', '\uFF63'), // ｢ ｣
+    ('\uFE41', '\uFE42'), // ﹁ ﹂
+    ('\uFE43', '\uFE44'), // ﹃ ﹄
+    ('\u301D', '\u301E'), // 〝 〞
   ];
 
   /// 解析文本中的对话范围
   ///
-  /// 遍历所有引号对，找出成对包裹的起止位置；未闭合的引号会被跳过。
+  /// 每一对符号各扫一遍，用栈记左符号位置：遇到左符号压栈，遇到右符号就和最近
+  /// 的左符号成段，因此「他说『别走』」里外层角引号与内层双角引号各自成形，
+  /// 嵌套、跨句都能对上。没配对的左符号只作废它自己，不会像原先那样一遇到
+  /// 未闭合就直接放弃该符号后面的整段正文（轻小说里断在章末的引号很常见）。
   /// 命中直接追加到 [out]，不再先攒一份临时列表再由调用方整段拷一遍。
   static void parseDialogueRangesInto(
     List<HighlightRange> out,
@@ -195,26 +213,31 @@ class HighlightRangeResolver {
     int priority = dialoguePriority,
     FontWeight? fontWeight,
   }) {
+    final List<int> stack = <int>[];
     for (final (String open, String close) in quotePairs) {
-      int searchStart = 0;
-      while (searchStart < text.length) {
-        final int openIndex = text.indexOf(open, searchStart);
-        if (openIndex == -1) break;
-        final int closeIndex = text.indexOf(close, openIndex + open.length);
-        if (closeIndex == -1) {
-          // 从当前左引号一直找到文末都没有右引号，更靠后的左引号同样找不到：
-          // 原先是 searchStart = openIndex + 1 继续逐个左引号重扫后缀，正文里
-          // 有大量未闭合引号时退化成 O(n²)，这里直接整对放弃
-          break;
+      stack.clear();
+      int cursor = 0;
+      while (cursor < text.length) {
+        final int openIndex = text.indexOf(open, cursor);
+        final int closeIndex = text.indexOf(close, cursor);
+        if (openIndex == -1 && closeIndex == -1) break;
+        // 先出现的那一个优先：右符号先到（如 』」）说明内层已闭合
+        if (closeIndex == -1 || (openIndex != -1 && openIndex < closeIndex)) {
+          stack.add(openIndex);
+          cursor = openIndex + open.length;
+          continue;
         }
-        out.add(HighlightRange(
-          openIndex,
-          closeIndex + close.length,
-          color,
-          priority,
-          fontWeight: fontWeight,
-        ));
-        searchStart = closeIndex + close.length;
+        if (stack.isNotEmpty) {
+          final int start = stack.removeLast();
+          out.add(HighlightRange(
+            start,
+            closeIndex + close.length,
+            color,
+            priority,
+            fontWeight: fontWeight,
+          ));
+        }
+        cursor = closeIndex + close.length;
       }
     }
   }

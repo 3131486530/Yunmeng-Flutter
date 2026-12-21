@@ -240,7 +240,17 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
   /// 避免章节分页在短时间内反复重算、页面来回跳。
   Timer? _contentRevisionTimer;
 
-  late final PageController _pageController;
+  late PageController _pageController;
+
+  /// [_pageController] 是为哪一章配的（-1 表示还没配过）
+  ///
+  /// PageView 换 key 重建时，控制器若还在沿用上一章那一个，新的滚动位置会从
+  /// 它创建时的 initialPage（0）起步，回退「上一话」就要先闪一帧章首再跳末页。
+  /// 这里记着控制器属于哪一章，换章时直接按目标页新建一个，重建即到位。
+  int _pageControllerChapter = -1;
+
+  /// 控制器重建次数：写进 PageView 的 key，保证控制器换了 key 也跟着换
+  int _pageControllerSerial = 0;
 
   int _chapterIndex = 0;
 
@@ -883,16 +893,23 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     // 取正文失败与「这章本来没内容」在界面上都是空正文，但前者要能重试
     bool failed = false;
     if (raw == null) {
-      setState(() {
-        _loading = true;
-        _loadFailed = false;
-        // 上一章的失败原因不能带到这一章，成功或换章后一律清空
-        _loadError = '';
-        _chapterIndex = target;
-        _content = null;
-        _pages = const <ReaderPageSlice>[];
-        _paginationSignature = '';
-      });
+      // 已经有正文在显示时不切加载态：换上一话/下一话要的是「点一下直接换页」，
+      // 整屏转一圈进度再闪回正文，观感比换页本身还重。读盘或抓取这段时间里
+      // 旧的一页原样留着，新章就绪后一次性换上去，中间不出现任何过渡；
+      // 只有首次进入（还没有任何正文）才需要整屏加载态
+      final bool blankScreen = _content == null && _pages.isEmpty;
+      if (blankScreen) {
+        setState(() {
+          _loading = true;
+          _loadFailed = false;
+          // 上一章的失败原因不能带到这一章，成功或换章后一律清空
+          _loadError = '';
+          _chapterIndex = target;
+          _content = null;
+          _pages = const <ReaderPageSlice>[];
+          _paginationSignature = '';
+        });
+      }
       try {
         raw = await widget.chapters[target].loadContent();
       } catch (error) {
@@ -924,6 +941,9 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       _loading = false;
       _loadFailed = failed;
       _pages = const <ReaderPageSlice>[];
+      // 页与页码归属必须同时作废：这一帧的 build 里会立刻重新分页填回来，
+      // 中间不会有一帧拿着上一章的页数参与落位判断
+      _pagesChapter = -1;
       _paginationSignature = '';
       // 只有真换章才回到章首：目录里点当前正在读的章，位置应当留在原处
       if (chapterChanged) _pageIndex = 0;
@@ -1778,6 +1798,12 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
 
     final int target = _pageIndex;
     final int targetChapter = _chapterIndex;
+    // 换章后给新章配一个直接停在目标页的控制器：PageView 随 key 重建，
+    // 新的滚动位置从它的 initialPage 起步，本帧就落在目标页，
+    // 不会先闪一帧章首再跳到末页（回退「上一话」时那一下最显眼）
+    if (_pageControllerChapter != targetChapter) {
+      _replacePageController(targetChapter, target);
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // 这一帧里章已经换走：本次落位作废，别把新章翻到旧章的页上
@@ -2017,8 +2043,12 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       },
       child: PageView.builder(
         // 换章换 key：PageView 会沿用上一章的滚动位置，页数变少时被 clamp
-        // 到末页，回调再把页码写成上一章的页码，回退「上一章」就落错页
-        key: ValueKey<String>('reader-chapter-pages-$_chapterIndex'),
+        // 到末页，回调再把页码写成上一章的页码，回退「上一章」就落错页。
+        // 控制器序号一并进 key：换章时控制器换成按目标页新建的那个，
+        // key 必须同时变，新滚动位置才会用它的 initialPage 起步
+        key: ValueKey<String>(
+          'reader-chapter-pages-$_chapterIndex-$_pageControllerSerial',
+        ),
         controller: _pageController,
         // 翻页只靠点击/按键触发，禁用拖动抢占
         physics: const NeverScrollableScrollPhysics(),
@@ -2883,6 +2913,11 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     // 那样分页逻辑不会再来消费章末请求，这里补一次：回退的落位不能靠运气。
     if (_consumeChapterEndRequest()) {
       final int target = _pageIndex;
+      // 这一章可能已在上一次分页里排好、不会再走分页落位，控制器得在这里配好，
+      // 否则换 key 重建的 PageView 会从章首起步再跳末页
+      if (_pageControllerChapter != index) {
+        _replacePageController(index, target);
+      }
       setState(() {});
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -2918,6 +2953,23 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     _restoreRatio = null;
     _pendingRevealParagraph = null;
     return true;
+  }
+
+  /// 给当前章换一个直接停在 [target] 页的控制器
+  ///
+  /// PageView 换 key 重建时会新建滚动位置，起始页取自控制器创建时的
+  /// initialPage；沿用上一章那个控制器就只能从第 0 页起步，回退「上一话」
+  /// 会先闪一帧章首再跳到末页，前翻也会多一次无谓跳页。换章时按目标页新建
+  /// 一个，重建即到位，全程没有任何过渡动画。
+  void _replacePageController(int chapter, int target) {
+    final PageController old = _pageController;
+    _pageController = PageController(initialPage: math.max(0, target));
+    _pageControllerChapter = chapter;
+    _pageControllerSerial++;
+    // 旧控制器还挂在上一帧的 PageView 上，等这一帧结束再销毁
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      old.dispose();
+    });
   }
 
   /// 落位专用的跳页：不把这次跳页的过渡回调当成用户翻页
