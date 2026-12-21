@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:yunmeng/core/models/kakuyomu_models.dart';
 import 'package:yunmeng/core/services/translation/translation_service.dart';
 
