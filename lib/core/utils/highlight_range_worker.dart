@@ -449,36 +449,45 @@ HighlightComputeResult computeHighlightRanges(
       final List<KeywordHit> hits = List<KeywordHit>.of(
         matcher.findMatches(text),
       );
-      hits.sort((KeywordHit a, KeywordHit b) {
-        final int byLength = (b.end - b.start).compareTo(a.end - a.start);
-        if (byLength != 0) return byLength;
-        return a.start.compareTo(b.start);
-      });
+      // 排序键打包成单个整数：先按长度降序、长度相同按起点升序，再拿原始下标做
+      // 末位打破平手，比较器里只剩一次整数比较，不必每比一次都进闭包取字段
+      final int hitCount = hits.length;
+      final int hitBase = text.length + 1;
+      final List<int> hitOrder = List<int>.generate(
+        hitCount,
+        (int i) {
+          final KeywordHit hit = hits[i];
+          final int weight = hitBase - (hit.end - hit.start);
+          return (weight * hitBase + hit.start) * hitCount + i;
+        },
+        growable: false,
+      )..sort();
       final List<Color> colors = compiled.outlineColors;
       // keywords 的 getter 每次调用都会新建一层只读包装，循环外取一次
       final List<String> keywords = matcher.keywords;
-      // 占位位图只覆盖命中实际占据的区间：按整章长度分配的话，长章节每输入一个
-      // 字都要申请并清零一块与正文等长的字节数组，GC 压力比扫描本身还大
-      int spanStart = text.length;
-      int spanEnd = 0;
-      for (final KeywordHit hit in hits) {
-        if (hit.start < spanStart) spanStart = hit.start;
-        if (hit.end > spanEnd) spanEnd = hit.end;
-      }
-      Uint8List? occupied;
-      for (final KeywordHit hit in hits) {
-        occupied ??= Uint8List(spanEnd - spanStart);
-        final int hitStart = hit.start - spanStart;
-        final int hitEnd = hit.end - spanStart;
-        int cursor = hitStart;
-        while (cursor < hitEnd && occupied[cursor] == 0) {
-          cursor++;
+      // 已接受区间按起点升序维护：原先用一块覆盖命中跨度的位图记占位，命中分散
+      // 在全章时这块字节数组会跟着正文一起变长，每帧都要分配并清零；改成有序
+      // 区间加二分探邻后，占用只跟已接受条数有关
+      final List<int> acceptedStarts = <int>[];
+      final List<int> acceptedEnds = <int>[];
+      for (int hi = 0; hi < hitCount; hi++) {
+        final KeywordHit hit = hits[hitOrder[hi] % hitCount];
+        // 二分找第一个「起点不早于本段终点」的已接受区间，只需再看它前一个
+        int low = 0;
+        int high = acceptedStarts.length;
+        final int hitEnd = hit.end;
+        while (low < high) {
+          final int mid = (low + high) >> 1;
+          if (acceptedStarts[mid] < hitEnd) {
+            low = mid + 1;
+          } else {
+            high = mid;
+          }
         }
         // 与已接受的更长关键词重叠，整段丢弃，避免两层着色在边界处叠加
-        if (cursor < hitEnd) continue;
-        for (int i = hitStart; i < hitEnd; i++) {
-          occupied[i] = 1;
-        }
+        if (low > 0 && acceptedEnds[low - 1] > hit.start) continue;
+        acceptedStarts.insert(low, hit.start);
+        acceptedEnds.insert(low, hitEnd);
         outlineStarts.add(hit.start);
         outlineEnds.add(hit.end);
         outlineKeywords.add(keywords[hit.pattern]);

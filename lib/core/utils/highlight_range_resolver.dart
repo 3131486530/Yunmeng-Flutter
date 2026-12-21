@@ -215,6 +215,9 @@ class HighlightRangeResolver {
   /// 全部范围」的 O(区间数²) 开销——正文高亮命中密集时这是输入卡顿的来源。
   static List<HighlightRange> mergeRanges(List<HighlightRange> input) {
     if (input.isEmpty) return const [];
+    // 只有一条时排序、边界归并、裁决都省掉：结果就是它自己，正文里常常只有
+    // 零星几处高亮，这条快路径比每次走完整流程省下四趟列表分配与两趟排序
+    if (input.length == 1) return <HighlightRange>[input.first];
 
     final int count = input.length;
     // 排序键打包成单个整数：value * base + index 的数值序等价于「先比 value、
@@ -233,7 +236,10 @@ class HighlightRangeResolver {
 
     // 边界点由两串本就排好序的起点、终点归并去重得到：原先要把 2n 个偏移量
     // 摊平再整体排序，等于多排了一倍的元素
-    final List<int> points = <int>[];
+    // 最多 2n 个边界点，按上限定长分配，不让 growable 列表边加边扩容复制
+    final List<int> pointBuffer =
+        List<int>.filled(count * 2, 0, growable: false);
+    int pointCount = 0;
     int leftCursor = 0;
     int rightCursor = 0;
     int lastPoint = 0;
@@ -260,14 +266,20 @@ class HighlightRangeResolver {
           rightCursor++;
         }
       }
-      if (points.isEmpty || lastPoint != value) {
-        points.add(value);
+      if (pointCount == 0 || lastPoint != value) {
+        pointBuffer[pointCount++] = value;
         lastPoint = value;
       }
     }
+    // 实际去重后不足 2n 个时裁掉尾巴，后面按 points 的长度遍历
+    final List<int> points = pointCount == pointBuffer.length
+        ? pointBuffer
+        : pointBuffer.sublist(0, pointCount);
 
     final List<bool> active = List<bool>.filled(count, false);
     final List<int> activeList = <int>[];
+    // 活动区间在活动表里的位置：失效时靠它直接换位移除，不必线性查找
+    final List<int> activeSlot = List<int>.filled(count, -1);
     int startCursor = 0;
     int endCursor = 0;
 
@@ -282,7 +294,15 @@ class HighlightRangeResolver {
         final int index = byEnd[endCursor++] % base;
         if (active[index]) {
           active[index] = false;
-          activeList.remove(index);
+          // 位置表加末尾交换移除：原先 List.remove 要线性找再整体前移，重叠密集
+          // 时每次失效都要扫一遍活动表；裁决只认「优先级最高、同级下标最小」这
+          // 一全序最优解，与活动表内顺序无关，交换元素不改变结果
+          final int slot = activeSlot[index];
+          final int moved = activeList.removeLast();
+          if (moved != index) {
+            activeList[slot] = moved;
+            activeSlot[moved] = slot;
+          }
         }
       }
       while (startCursor < count &&
@@ -290,6 +310,7 @@ class HighlightRangeResolver {
         final int index = byStart[startCursor++] % base;
         if (!active[index]) {
           active[index] = true;
+          activeSlot[index] = activeList.length;
           activeList.add(index);
         }
       }
