@@ -278,6 +278,95 @@ _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
   return compiled;
 }
 
+/// 行首表增量重算所需的上一次结果与本次改动的差分位置
+///
+/// worker 侧持有正文镜像，增量补丁里已经带着公共前后缀长度与插入文本长度，正
+/// 好够把行首表按改动段局部重算：改动点之前的行首一个都不动，之后的行首整体
+/// 平移，只有跨过改动点的那几行需要重新找换行。
+class HighlightLineStartsHint {
+  const HighlightLineStartsHint({
+    required this.previousStarts,
+    required this.previousLength,
+    required this.prefixLength,
+    required this.insertLength,
+    required this.suffixLength,
+  });
+
+  /// 上一版正文的行首表
+  final List<int> previousStarts;
+
+  /// 上一版正文的码元长度
+  final int previousLength;
+
+  /// 公共前缀长度
+  final int prefixLength;
+
+  /// 插入段的码元长度
+  final int insertLength;
+
+  /// 公共后缀长度
+  final int suffixLength;
+}
+
+/// 按改动段局部重算行首表
+///
+/// 结果与逐码元重扫整章逐项一致；差分字段与正文长度对不上（说明缓存与正文不是
+/// 同一版本）时退回整章重扫，宁可多扫一遍也不给出错位的行首。
+List<int> _lineStartsWithHint(String text, HighlightLineStartsHint hint) {
+  final List<int> previous = hint.previousStarts;
+  final int oldLength = hint.previousLength;
+  final int prefix = hint.prefixLength;
+  final int insertLength = hint.insertLength;
+  final int suffix = hint.suffixLength;
+  if (previous.isEmpty ||
+      prefix < 0 ||
+      suffix < 0 ||
+      insertLength < 0 ||
+      prefix + suffix > oldLength ||
+      prefix + insertLength + suffix != text.length) {
+    return HighlightRangeResolver.lineStarts(text);
+  }
+  final int delta = text.length - oldLength;
+  // 改动点之前（含正好落在改动点上的）行首原样保留
+  final int keep = _lastLineStartAtOrBefore(previous, prefix);
+  final List<int> starts = List<int>.of(previous.take(keep));
+  // 插入段里出现的换行全是新的行首
+  final int limit = prefix + insertLength;
+  int cursor = prefix;
+  while (true) {
+    final int index = text.indexOf('\n', cursor);
+    if (index < 0 || index >= limit) break;
+    starts.add(index + 1);
+    cursor = index + 1;
+  }
+  // 后缀段整体平移；产生旧行首的那个换行若落在被删掉的那一段里，这个行首跟着
+  // 消失，不能只按「行首本身是否在删除区间内」判断
+  final int oldSuffixStart = oldLength - suffix;
+  for (int i = keep; i < previous.length; i++) {
+    final int old = previous[i];
+    if (old <= oldSuffixStart) continue;
+    final int moved = old + delta;
+    if (starts.isNotEmpty && moved <= starts.last) continue;
+    starts.add(moved);
+  }
+  return starts;
+}
+
+/// 行首表里最后一个不超过 [offset] 的行首个数
+int _lastLineStartAtOrBefore(List<int> starts, int offset) {
+  int low = 0;
+  int high = starts.length;
+  while (low < high) {
+    final int mid = (low + high) >> 1;
+    if (starts[mid] <= offset) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
 /// 解析全文高亮范围
 ///
 /// 可在主 isolate 直接调用，也可在后台 worker 内调用；两条路径共用同一实现，
@@ -285,6 +374,7 @@ _CompiledRules _compiledRulesOf(HighlightComputeRequest request) {
 HighlightComputeResult computeHighlightRanges(
   HighlightComputeRequest request, {
   String? textOverride,
+  HighlightLineStartsHint? lineStartsHint,
 }) {
   // worker 侧正文由镜像拼出来，不再随请求传输；同步降级路径仍用请求自带的全文
   final String text = textOverride ?? request.text;
@@ -292,6 +382,12 @@ HighlightComputeResult computeHighlightRanges(
   final List<int> outlineStarts = <int>[];
   final List<int> outlineEnds = <int>[];
   final List<String> outlineKeywords = <String>[];
+
+  // 规则缓存键要按配置指纹拼一遍字符串（含大纲配色），一次解析里三处都要用同
+  // 一份规则，键只值得拼一次；开关全关时连缓存都不必查
+  final bool needsRules =
+      request.customEnabled || request.ctrlPressed || request.sensitiveEnabled;
+  final _CompiledRules? rules = needsRules ? _compiledRulesOf(request) : null;
 
   if (request.dialogueEnabled) {
     ranges.addAll(
@@ -304,14 +400,14 @@ HighlightComputeResult computeHighlightRanges(
   }
 
   if (request.customEnabled) {
-    final _CompiledRules rules = _compiledRulesOf(request);
+    final _CompiledRules compiled = rules!;
     final List<HighlightComputeItem> items = request.customItems;
     // 按词条下标分桶，桶在第一次命中时才建：词条几十条而正文里只命中少数几条
     // 时，不必为每个词条都先建一个空列表
     final List<List<HighlightRange>?> perItem =
         List<List<HighlightRange>?>.filled(items.length, null);
 
-    for (final MapEntry<int, RegExp> entry in rules.regexes) {
+    for (final MapEntry<int, RegExp> entry in compiled.regexes) {
       perItem[entry.key] = HighlightRangeResolver.parseRegexRanges(
         text,
         entry.value,
@@ -319,9 +415,9 @@ HighlightComputeResult computeHighlightRanges(
       );
     }
 
-    final KeywordMultiMatcher? matcher = rules.literalMatcher;
+    final KeywordMultiMatcher? matcher = compiled.literalMatcher;
     if (matcher != null) {
-      final List<int> slots = rules.literalSlots;
+      final List<int> slots = compiled.literalSlots;
       for (final KeywordHit hit in matcher.findMatches(text)) {
         final int slot = slots[hit.pattern];
         (perItem[slot] ??= <HighlightRange>[]).add(
@@ -345,8 +441,8 @@ HighlightComputeResult computeHighlightRanges(
   }
 
   if (request.ctrlPressed) {
-    final _CompiledRules rules = _compiledRulesOf(request);
-    final KeywordMultiMatcher? matcher = rules.outlineMatcher;
+    final _CompiledRules compiled = rules!;
+    final KeywordMultiMatcher? matcher = compiled.outlineMatcher;
     if (matcher != null) {
       // 单遍扫描拿到全部命中，再按长度从长到短裁决占位：长词优先、区间互不
       // 重叠，结果与原先「每个关键词各扫一遍全文」一致，但省掉逐词全文扫描
@@ -358,7 +454,7 @@ HighlightComputeResult computeHighlightRanges(
         if (byLength != 0) return byLength;
         return a.start.compareTo(b.start);
       });
-      final List<Color> colors = rules.outlineColors;
+      final List<Color> colors = compiled.outlineColors;
       // keywords 的 getter 每次调用都会新建一层只读包装，循环外取一次
       final List<String> keywords = matcher.keywords;
       // 占位位图只覆盖命中实际占据的区间：按整章长度分配的话，长章节每输入一个
@@ -400,9 +496,7 @@ HighlightComputeResult computeHighlightRanges(
   }
 
   if (request.sensitiveEnabled) {
-    final KeywordMultiMatcher? matcher = _compiledRulesOf(
-      request,
-    ).sensitiveMatcher;
+    final KeywordMultiMatcher? matcher = rules!.sensitiveMatcher;
     if (matcher != null) {
       ranges.addAll(
         HighlightRangeResolver.resolveSensitiveWordRanges(
@@ -417,9 +511,14 @@ HighlightComputeResult computeHighlightRanges(
   final List<HighlightRange> merged = HighlightRangeResolver.mergeRanges(
     ranges,
   );
-  final List<int> lineStarts = merged.isEmpty
-      ? const <int>[]
-      : HighlightRangeResolver.lineStarts(text);
+  List<int> lineStarts;
+  if (merged.isEmpty) {
+    lineStarts = const <int>[];
+  } else if (lineStartsHint == null) {
+    lineStarts = HighlightRangeResolver.lineStarts(text);
+  } else {
+    lineStarts = _lineStartsWithHint(text, lineStartsHint);
+  }
 
   return HighlightComputeResult(
     ranges: merged,
@@ -698,6 +797,11 @@ void _highlightWorkerEntry(SendPort toMain) {
   String mirrored = '';
   int mirroredRev = 0;
   bool mirroredValid = false;
+  // 上一帧行首表：正文每次只改一小段，改动点之前的行首不动、之后的整体平移，
+  // 只有跨过改动点的那几行要重扫，不必每帧把整章再扫一遍
+  List<int> mirroredLineStarts = const <int>[];
+  int mirroredLineStartsRev = -1;
+  bool mirroredLineStartsValid = false;
   port.listen((dynamic message) {
     if (message is! List || message.length < 2) return;
     if (message.length > 2 && message[2] is int) {
@@ -711,6 +815,8 @@ void _highlightWorkerEntry(SendPort toMain) {
     // rev，后面全部退化成全量重发，增量等于白做
     final Object? payload = message.length > 3 ? message[3] : null;
     final String? text;
+    // 只有走增量、且行首表缓存的版本正是这次补丁的基线时才带上，否则全量重扫
+    HighlightLineStartsHint? lineStartsHint;
     if (payload is HighlightTextPatch) {
       final bool usable = mirroredValid &&
           payload.baseRev == mirroredRev &&
@@ -727,6 +833,17 @@ void _highlightWorkerEntry(SendPort toMain) {
       final String tail = payload.suffixLength == 0
           ? ''
           : mirrored.substring(mirrored.length - payload.suffixLength);
+      // 行首表缓存的版本必须与这次补丁的基线对齐，对不上就整章重扫：宁可多扫
+      // 一帧，也不能拿别的版本的行首表平移出错位的偏移
+      if (mirroredLineStartsValid && mirroredLineStartsRev == payload.baseRev) {
+        lineStartsHint = HighlightLineStartsHint(
+          previousStarts: mirroredLineStarts,
+          previousLength: mirrored.length,
+          prefixLength: payload.prefixLength,
+          insertLength: payload.insertText.length,
+          suffixLength: payload.suffixLength,
+        );
+      }
       mirrored = head + payload.insertText + tail;
       mirroredRev = payload.newRev;
       mirroredValid = true;
@@ -747,8 +864,15 @@ void _highlightWorkerEntry(SendPort toMain) {
       return;
     }
     try {
-      final HighlightComputeResult result =
-          computeHighlightRanges(request, textOverride: text);
+      final HighlightComputeResult result = computeHighlightRanges(
+        request,
+        textOverride: text,
+        lineStartsHint: lineStartsHint,
+      );
+      // 行首表缓存跟着这次结果走，版本推进到与正文镜像同一个 rev
+      mirroredLineStarts = result.lineStarts;
+      mirroredLineStartsRev = mirroredRev;
+      mirroredLineStartsValid = result.lineStarts.isNotEmpty;
       toMain.send(<Object>[seq, _packResult(result)]);
     } catch (_) {
       // 解析失败时回一个空标记，由主 isolate 降级为同步计算
@@ -1242,7 +1366,9 @@ class HighlightRangeExecutor {
         _unpackResult(message[1] as TransferableTypedData),
       );
     } catch (_) {
-      // 字节块与当前协议对不上时按失败处理，由调用方降级为同步解析
+      // 字节块与当前协议对不上，说明两边已不在同一套协议上，镜像进度一并作废，
+      // 下一次按全量重发，别拿不可信的基线继续算增量
+      _resetMirror();
       if (!completer.isCompleted) {
         completer.completeError(StateError('高亮解析结果解包失败'));
       }

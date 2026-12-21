@@ -295,11 +295,15 @@ class HighlightRangeResolver {
   ///
   /// 行分隔符使用 `\n`，与编辑器的行模型保持一致；结果长度等于文本行数。
   static List<int> lineStarts(String text) {
-    final List<int> starts = [0];
-    for (int i = 0; i < text.length; i++) {
-      if (text.codeUnitAt(i) == 0x0A) {
-        starts.add(i + 1);
-      }
+    final List<int> starts = <int>[0];
+    // 逐码元判等要在 Dart 层跑完整章，长章节每帧都是几十万次比较；改成直接找
+    // 换行位置，工作量只与行数有关，结果与逐码元判定完全一致
+    int from = 0;
+    while (true) {
+      final int index = text.indexOf('\n', from);
+      if (index < 0) break;
+      starts.add(index + 1);
+      from = index + 1;
     }
     return starts;
   }
