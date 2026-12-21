@@ -1846,11 +1846,17 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     _addCustomKeywordRanges(settings, text, ranges);
     _addOutlineKeywordRanges(text, ranges);
 
-    // 合并本身也兜底：退化成未合并的范围列表，重叠处由渲染层按顺序覆盖
+    // 合并本身也兜底：退化成按起点排序的未合并列表。排序不能省——渲染层按
+    // 顺序推进游标、遇到起点越过本块就早退，列表无序时排在后面的范围会被整段
+    // 跳过，表现成个别段落不高亮
     try {
       return HighlightRangeResolver.mergeRanges(ranges);
     } catch (error, stack) {
       _logHighlightFailure('范围合并', error, stack);
+      ranges.removeWhere((HighlightRange range) => range.end <= range.start);
+      if (ranges.length > 1) {
+        ranges.sort((HighlightRange a, HighlightRange b) => a.start.compareTo(b.start));
+      }
       return ranges;
     }
   }

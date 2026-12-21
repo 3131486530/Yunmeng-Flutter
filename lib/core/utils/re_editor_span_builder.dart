@@ -251,7 +251,13 @@ class ReEditorSpanBuilder {
       // 短文同步解析，顺带作废可能在途的后台结果
       _asyncParseTimer?.cancel();
       _asyncParseRequestId++;
-      _applyResult(computeHighlightRanges(request), text);
+      // 同步解析异常不能冒进 build：逐行 TextSpan 是在渲染期构建的，异常会把
+      // 整章行都顶成错误块；保留上一次的高亮范围，比整章失去着色好
+      try {
+        _applyResult(computeHighlightRanges(request), text);
+      } catch (_) {
+        // 保留旧范围，等下一次文本或配置变化再重算
+      }
       return;
     }
     _scheduleAsyncParse(context, text);
@@ -854,22 +860,35 @@ class ReEditorSpanBuilder {
   }
 
   /// 执行一次后台解析，过期结果直接丢弃；返回后若有挂起请求立即补发
+  ///
+  /// 后台解析失败（isolate 异常退出、回包协议对不上、超时后 completer 报错）
+  /// 时必须在主线程补算一遍：原先这里不兜底，[HighlightComputeResult] 拿不到就
+  /// 直接跳过 [_applyResult]，编辑器会整章停在上一次的旧范围上——表现就是
+  /// 「阅读模式有对话高亮，编辑器里一点都没有」，且不报错、不进日志。
   Future<void> _runAsyncParse(
     HighlightComputeRequest request,
     int requestId,
     String? text,
   ) async {
     _asyncParseInFlight = true;
-    final HighlightComputeResult result;
+    HighlightComputeResult? result;
     try {
       result = await HighlightRangeExecutor.instance.compute(request);
+    } catch (error) {
+      // 后台失败不改变功能：就地同步解析，慢一点也要把高亮算出来
+      try {
+        result = computeHighlightRanges(request);
+      } catch (_) {
+        result = null;
+      }
     } finally {
       _asyncParseInFlight = false;
     }
+    final HighlightComputeResult? computed = result;
     // 等待期间又有新输入，本次结果已过期，交给最后一次请求着色
-    if (requestId == _asyncParseRequestId) {
+    if (computed != null && requestId == _asyncParseRequestId) {
       // 结果没有任何可见变化时跳过重绘，避免整屏无谓刷新
-      if (_applyResult(result, text)) {
+      if (_applyResult(computed, text)) {
         onRangesUpdated?.call();
       }
     }

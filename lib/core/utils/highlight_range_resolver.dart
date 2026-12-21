@@ -206,6 +206,13 @@ class HighlightRangeResolver {
   /// 嵌套、跨句都能对上。没配对的左符号只作废它自己，不会像原先那样一遇到
   /// 未闭合就直接放弃该符号后面的整段正文（轻小说里断在章末的引号很常见）。
   /// 命中直接追加到 [out]，不再先攒一份临时列表再由调用方整段拷一遍。
+  ///
+  /// 配对的作用域是**单个段落**，不跨段共用栈：轻小说译文里断在段末的引号、
+  /// 从上一段延续下来的孤立右符号都很常见，一旦整章共用一个栈，前面某段漏一个
+  /// 右符号就会把后面所有段落的配对整体错位，表现成「同一对符号，这一段亮、
+  /// 那一段不亮」。逐段配对后，每段是否着色只取决于本段内容，同样的成对符号在
+  /// 任何段落表现一致。跨段对话按轻小说惯例处理：段末未闭合就着色到段末，段首
+  /// 出现的孤立右符号从段首着色到该符号，两者都只影响本段、不外溢。
   static void parseDialogueRangesInto(
     List<HighlightRange> out,
     String text,
@@ -213,31 +220,74 @@ class HighlightRangeResolver {
     int priority = dialoguePriority,
     FontWeight? fontWeight,
   }) {
+    final int length = text.length;
+    if (length == 0) return;
     final List<int> stack = <int>[];
     for (final (String open, String close) in quotePairs) {
-      stack.clear();
-      int cursor = 0;
-      while (cursor < text.length) {
-        final int openIndex = text.indexOf(open, cursor);
-        final int closeIndex = text.indexOf(close, cursor);
-        if (openIndex == -1 && closeIndex == -1) break;
-        // 先出现的那一个优先：右符号先到（如 』」）说明内层已闭合
-        if (closeIndex == -1 || (openIndex != -1 && openIndex < closeIndex)) {
-          stack.add(openIndex);
-          cursor = openIndex + open.length;
+      int paragraphStart = 0;
+      while (paragraphStart < length) {
+        int paragraphEnd = text.indexOf('\n', paragraphStart);
+        if (paragraphEnd < 0) paragraphEnd = length;
+        if (paragraphEnd <= paragraphStart) {
+          // 空段落：没有可着色的内容，直接跳到下一段
+          paragraphStart = paragraphEnd + 1;
           continue;
         }
+        stack.clear();
+        // 本段是否出现过左符号：出现过的段落里，多余的右符号按孤立符号丢掉，
+        // 不能把整段首尾都当成对话，否则段内的普通叙述会被一起染色
+        bool sawOpen = false;
+        // 段首孤立右符号只认第一个，后面的连续右符号不再扩大着色范围
+        bool implicitStartUsed = false;
+        int cursor = paragraphStart;
+        while (cursor < paragraphEnd) {
+          final int openIndex = text.indexOf(open, cursor);
+          final bool hasOpen = openIndex != -1 && openIndex < paragraphEnd;
+          final int closeIndex = text.indexOf(close, cursor);
+          final bool hasClose = closeIndex != -1 && closeIndex < paragraphEnd;
+          if (!hasOpen && !hasClose) break;
+          // 先出现的那一个优先：右符号先到（如 』」）说明内层已闭合
+          if (hasOpen && (!hasClose || openIndex < closeIndex)) {
+            stack.add(openIndex);
+            sawOpen = true;
+            cursor = openIndex + open.length;
+            continue;
+          }
+          if (stack.isNotEmpty) {
+            final int start = stack.removeLast();
+            out.add(HighlightRange(
+              start,
+              closeIndex + close.length,
+              color,
+              priority,
+              fontWeight: fontWeight,
+            ));
+          } else if (!sawOpen && !implicitStartUsed) {
+            // 本段没有任何左符号却先遇到右符号：当作上一段对话在本段收尾，
+            // 从段首着色到该右符号，让承接段的台词也能亮起来
+            implicitStartUsed = true;
+            out.add(HighlightRange(
+              paragraphStart,
+              closeIndex + close.length,
+              color,
+              priority,
+              fontWeight: fontWeight,
+            ));
+          }
+          cursor = closeIndex + close.length;
+        }
         if (stack.isNotEmpty) {
-          final int start = stack.removeLast();
+          // 段末仍未闭合：按对话延续到段末处理，只取最外层的左符号到段末，
+          // 内层未闭合的左符号已包含在这一段里，不再重复成段
           out.add(HighlightRange(
-            start,
-            closeIndex + close.length,
+            stack.first,
+            paragraphEnd,
             color,
             priority,
             fontWeight: fontWeight,
           ));
         }
-        cursor = closeIndex + close.length;
+        paragraphStart = paragraphEnd + 1;
       }
     }
   }
@@ -245,7 +295,9 @@ class HighlightRangeResolver {
   /// 解析文本中的对话范围
   ///
   /// 需要一份独立结果时用这个重载；解析过程与 [parseDialogueRangesInto] 完全
-  /// 一致，逐项结果相同。
+  /// 一致，逐项结果相同。返回结果按起始偏移升序：多个符号对各自成段，追加顺序
+  /// 是「按符号对、按闭合位置」，与起点顺序并不一致，而下游按行/按块取范围都
+  /// 依赖升序（二分查找与「起点越过就收尾」的早退），这里统一排一次。
   static List<HighlightRange> parseDialogueRanges(
     String text,
     Color color, {
@@ -260,6 +312,9 @@ class HighlightRangeResolver {
       priority: priority,
       fontWeight: fontWeight,
     );
+    if (ranges.length > 1) {
+      ranges.sort((HighlightRange a, HighlightRange b) => a.start.compareTo(b.start));
+    }
     return ranges;
   }
 
@@ -725,7 +780,10 @@ class HighlightRangeResolver {
 
   /// 在排序后的范围列表中查找第一个可能与 `[rangeStart, rangeEnd)` 相交的范围下标
   ///
-  /// 用于按行取范围时避免逐条扫描全文范围。
+  /// 用于按行取范围时避免逐条扫描全文范围。二分按终点做，只在终点序列单调时
+  /// 严格成立；调用方传入的是「按起点排序、彼此不重叠」的合并结果时两者等价，
+  /// 但增量平移或合并不完全时终点未必单调，这里二分后再向前回退，宁可多扫
+  /// 几条也不能漏掉跨行的那一段（漏掉的表现就是个别段落不高亮）。
   static int firstOverlappingIndex(List<HighlightRange> sortedRanges, int rangeStart) {
     int low = 0;
     int high = sortedRanges.length;
@@ -736,6 +794,9 @@ class HighlightRangeResolver {
       } else {
         high = mid;
       }
+    }
+    while (low > 0 && sortedRanges[low - 1].end > rangeStart) {
+      low--;
     }
     return low;
   }
