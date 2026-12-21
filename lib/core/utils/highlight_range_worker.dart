@@ -178,6 +178,15 @@ final List<int> _outlineHitOrder = <int>[];
 final List<int> _outlineAcceptedStarts = <int>[];
 final List<int> _outlineAcceptedEnds = <int>[];
 
+/// 出向回包打包的复用缓冲
+///
+/// 每次解析的结果都要整体打包成一块 int32 再转移回主 isolate，范围多时这块
+/// 缓冲几十 KB 到几百 KB，逐帧新建会让后台 isolate 的年轻代跟着正文一起抬升。
+/// [TransferableTypedData.fromList] 会把传进去的字节完整复制一份，缓冲本身
+/// 不参与跨 isolate 共享，所以前 [total] 项写满后可以跨帧复用；只把本次用到的
+/// 前缀交给转移对象，旧内容不会被发出去。同样只在单飞路径上使用。
+Int32List _packScratch = Int32List(0);
+
 /// 已编译的规则缓存
 ///
 /// 正文每输入一个字都会重新解析，但词库通常不变；把前缀树与正则的编译结果
@@ -736,7 +745,16 @@ TransferableTypedData _packResult(HighlightComputeResult result) {
       outlineEnds.length +
       keywords.length +
       codeUnits;
-  final Int32List packed = Int32List(total);
+  Int32List packed = _packScratch;
+  if (packed.length < total) {
+    packed = Int32List(total);
+    _packScratch = packed;
+  } else if (packed.length > total * 4) {
+    // 一次超长章节会把缓冲撑到很大，之后小结果一直贴着这块大缓冲常驻内存；
+    // 比本次长度大出一个量级时换一块贴合的，宁可多分配一次也别长期占着
+    packed = Int32List(total);
+    _packScratch = packed;
+  }
   int slot = 0;
   packed[slot++] = ranges.length;
   packed[slot++] = lineStarts.length;
@@ -772,7 +790,11 @@ TransferableTypedData _packResult(HighlightComputeResult result) {
       packed[slot++] = keyword.codeUnitAt(i);
     }
   }
-  return TransferableTypedData.fromList(<TypedData>[packed]);
+  // 缓冲按最大规模常驻，本次只把写过的那一段交出去：视图不复制，转移对象
+  // 复制视图覆盖的这 total 个 int32，长度与原先逐帧新建时完全一致
+  final Int32List exact =
+      packed.length == total ? packed : Int32List.view(packed.buffer, 0, total);
+  return TransferableTypedData.fromList(<TypedData>[exact]);
 }
 
 /// 主 isolate 侧把字节块还原为解析结果
@@ -971,9 +993,12 @@ void _highlightWorkerEntry(SendPort toMain) {
           suffixLength: payload.suffixLength,
         );
       }
-      // 折叠串只在确认属于同一版正文时才做增量，否则留给这一帧整章重折
-      final String? previousFolded =
-          foldedRev == payload.baseRev ? folded : null;
+      // 折叠串只在确认属于同一版正文时才做增量，否则留给这一帧整章重折；
+      // 敏感词高亮没开时连增量都不必维护，这一帧省掉整章小写串的一次拼接
+      final String? previousFolded = request.sensitiveEnabled &&
+              foldedRev == payload.baseRev
+          ? folded
+          : null;
       final bool foldedUsable =
           previousFolded != null && previousFolded.length == mirrored.length;
       // 后缀为空时少拼一次：三段相加会先拼出「头+插入」，再整段复制加后缀
@@ -1004,6 +1029,18 @@ void _highlightWorkerEntry(SendPort toMain) {
           folded = null;
           foldedRev = -1;
         }
+      } else if (request.sensitiveEnabled) {
+        // 基线对不上时原先只是把折叠串丢掉，此后每帧都拿不到基线、只能整章
+        // 重折，直到下一次全量才恢复；镜像此刻已是本帧正文，就地整章折一次，
+        // 从下一帧起就能重新走增量
+        final String rebuilt = HighlightRangeResolver.foldText(mirrored);
+        if (rebuilt.length == mirrored.length) {
+          folded = rebuilt;
+          foldedRev = mirroredRev;
+        } else {
+          folded = null;
+          foldedRev = -1;
+        }
       } else {
         folded = null;
         foldedRev = -1;
@@ -1014,11 +1051,19 @@ void _highlightWorkerEntry(SendPort toMain) {
       mirroredRev = payload;
       mirroredValid = true;
       text = mirrored;
-      // 这一帧本来就要折一次，顺手存下来给后面的编辑当增量基线
-      final String foldedText = HighlightRangeResolver.foldText(mirrored);
-      if (foldedText.length == mirrored.length) {
-        folded = foldedText;
-        foldedRev = payload;
+      // 敏感词高亮关着时这一帧根本用不到折叠串，整章折一遍纯属白做：全量正文
+      // 几十万字时每帧都要扫一遍大小写、再复制一份小写全文，只有开着敏感词
+      // 才值得付这笔钱
+      if (request.sensitiveEnabled) {
+        // 这一帧本来就要折一次，顺手存下来给后面的编辑当增量基线
+        final String foldedAll = HighlightRangeResolver.foldText(mirrored);
+        if (foldedAll.length == mirrored.length) {
+          folded = foldedAll;
+          foldedRev = payload;
+        } else {
+          folded = null;
+          foldedRev = -1;
+        }
       } else {
         folded = null;
         foldedRev = -1;
