@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 import 'package:yunmeng/core/utils/custom_highlight_regex.dart';
 import 'package:yunmeng/core/utils/keyword_multi_matcher.dart';
@@ -62,27 +64,52 @@ class HighlightRangeResolver {
   ///
   /// 每处命中都新建一个对象时，正文里敏感词成片出现就是单帧上万次分配；
   /// 这里复用同一份扁平缓冲，命中按「起点、终点、词条下标」三元组写入。
+  /// 用定长 [Int32List] 而不是增长列表：按下标写入省掉每次 `add` 的边界检查
+  /// 与扩容搬运，也不会留下「读到时才发现是空槽」的隐患；容量不够时换一块更大
+  /// 的，这里把引用跟着换过去。
   /// 解析过程不重入、中途不让出，同一 isolate 内反复复用不会互相覆盖；
   /// 若将来改成并发调用，必须改为按调用隔离缓冲。
-  static final List<int> _sensitiveScratch = <int>[];
+  static Int32List _sensitiveScratch = Int32List(0);
 
   /// 敏感词命中排序用的命中词长表
   ///
   /// 与 [_sensitiveScratch] 同生命周期跨帧复用：每帧只按命中条数填前若干项，
   /// 正文里命中多少条都不新分配数组。
-  static final List<int> _sensitiveLengthScratch = <int>[];
+  static Int32List _sensitiveLengthScratch = Int32List(0);
 
   /// 敏感词命中排序用的桶起点表（下标即词长）
-  static final List<int> _sensitiveBucketScratch = <int>[];
+  static Int32List _sensitiveBucketScratch = Int32List(0);
 
   /// 敏感词命中排序用的名次表
-  static final List<int> _sensitiveOrderScratch = <int>[];
+  static Int32List _sensitiveOrderScratch = Int32List(0);
 
   /// 分桶排序允许的最大词长
   ///
   /// 桶表按最长命中词撑开，正文里若真出现超长词条（整句当敏感词），分桶反而
   /// 比比较器排序更费，超过这个长度就退回比较器排序。
   static const int _sensitiveBucketLimit = 1024;
+
+  /// 复用缓冲的起步容量（int32 槽位）
+  ///
+  /// 一次给足上千项余量：常见正文的命中数远低于这个量级，起步之后基本不再
+  /// 触发换块；真遇到密集命中再按倍数翻，不预留夸张的常驻内存。
+  static const int _minScratchSlots = 1024;
+
+  /// 容量不够时换一块更大的缓冲，够了就直接沿用
+  ///
+  /// 用定长 [Int32List] 而不是增长列表：按下标写入省掉每次写入的边界检查与
+  /// 扩容搬运，也不会留下读到时才暴露的空槽。容量按倍数涨到命中峰值之后不再
+  /// 变化，稳态下这条路径一次分配都没有。
+  static Int32List _grownTo(Int32List buffer, int need) {
+    if (buffer.length >= need) return buffer;
+    int capacity = buffer.length < _minScratchSlots
+        ? _minScratchSlots
+        : buffer.length;
+    while (capacity < need) {
+      capacity *= 2;
+    }
+    return Int32List(capacity);
+  }
 
   /// mergeRanges 复用的起点排序表
   ///
@@ -256,9 +283,11 @@ class HighlightRangeResolver {
             : foldText(text);
     // 命中直接写进复用缓冲，不再为每一处命中新建 KeywordHit 再攒成列表：
     // 扁平三元组与对象列表逐项等价，条数由 out.length ~/ 3 得出
-    final int hitCount = matcher.findMatchesInto(lowerText, _sensitiveScratch);
+    final (Int32List hits, int hitCount) =
+        matcher.findMatchesIntoFixed(lowerText, _sensitiveScratch);
+    _sensitiveScratch = hits;
     if (hitCount == 0) return;
-    final List<int> flat = _sensitiveScratch;
+    final Int32List flat = hits;
 
     // 按词长降序、起点升序排列：合并重叠时同优先级下先出现者生效，
     // 由此保持「长词优先着色」的既有表现
@@ -268,25 +297,22 @@ class HighlightRangeResolver {
     // 词长做一次稳定分桶，就等价于「词长降序、起点升序、原始顺序升序」的全序。
     // 分桶只走三遍线性扫描，省掉每帧一个下标数组分配与 O(k log k) 次比较器
     // 回调；命中词长表、桶起点表与名次表都跨帧复用
-    final List<int> hitLengths = _sensitiveLengthScratch;
-    if (hitLengths.length < hitCount) {
-      hitLengths.length = hitCount;
-    }
+    final Int32List hitLengths = _grownTo(_sensitiveLengthScratch, hitCount);
+    _sensitiveLengthScratch = hitLengths;
     int maxHitLength = 0;
     for (int i = 0; i < hitCount; i++) {
       final int wordLength = lengths[flat[i * 3 + 2]];
       hitLengths[i] = wordLength;
       if (wordLength > maxHitLength) maxHitLength = wordLength;
     }
-    List<int> order = _sensitiveOrderScratch;
-    if (order.length < hitCount) {
-      order.length = hitCount;
-    }
+    Int32List order = _grownTo(_sensitiveOrderScratch, hitCount);
+    _sensitiveOrderScratch = order;
     if (maxHitLength <= _sensitiveBucketLimit) {
-      final List<int> bucketStart = _sensitiveBucketScratch;
-      if (bucketStart.length <= maxHitLength) {
-        bucketStart.length = maxHitLength + 1;
-      }
+      final Int32List bucketStart = _grownTo(
+        _sensitiveBucketScratch,
+        maxHitLength + 1,
+      );
+      _sensitiveBucketScratch = bucketStart;
       for (int wordLength = 0; wordLength <= maxHitLength; wordLength++) {
         bucketStart[wordLength] = 0;
       }
@@ -322,7 +348,10 @@ class HighlightRangeResolver {
         if (byStart != 0) return byStart;
         return a.compareTo(b);
       });
-      order = fallback;
+      // 排序结果拷回复用名次表，下面按名次回填的分支不必区分两套缓冲
+      for (int i = 0; i < hitCount; i++) {
+        order[i] = fallback[i];
+      }
     }
 
     for (int i = 0; i < hitCount; i++) {
