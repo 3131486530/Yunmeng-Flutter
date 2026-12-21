@@ -2413,28 +2413,6 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     );
   }
 
-  /// 阅读排版：字号与行距就地可调，与编辑器正文共用同一份设置
-  ///
-  /// 改完立刻重新分页（分页指纹含字号与行高），并按段落找回当前阅读位置，
-  /// 不必退出阅读模式去设置页里调。
-  Future<void> _openTypographySheet() async {
-    _hideSelectionBar();
-    final Color background = ColorUtils.getEditorBackgroundColorForTheme(
-      context,
-    );
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: background,
-      sheetAnimationStyle: AnimationStyle.noAnimation,
-      builder: (BuildContext sheetContext) => _ReaderTypographySheet(
-        onChanged: () {
-          // 阅读页重新分页由排版指纹变化触发，这里只负责让它重建一次
-          if (mounted) setState(() {});
-        },
-      ),
-    );
-  }
-
   /// 目录：快速切换章节
   void _openCatalog() {
     _hideSelectionBar();
@@ -2446,32 +2424,6 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
     // 章节条目不固定高（章名过长会换行），这里用与条目一致的字体逐条量文本
     // 高度累加成偏移；量偏了也只是初始位置差一点，照样能手动滚。
     final ScrollController catalogController = ScrollController();
-    // 长篇目录动辄几百话，靠滚动找章太低效：这里按章名即时过滤
-    final TextEditingController catalogSearch = TextEditingController();
-    String catalogQueryCache = '';
-    List<int> catalogFiltered = const <int>[];
-    List<int> filterCatalog(String raw) {
-      final String query = raw.trim().toLowerCase();
-      if (query == catalogQueryCache) return catalogFiltered;
-      catalogQueryCache = query;
-      if (query.isEmpty) {
-        catalogFiltered = List<int>.generate(
-          widget.chapters.length,
-          (int i) => i,
-        );
-        return catalogFiltered;
-      }
-      final List<int> hits = <int>[];
-      for (int i = 0; i < widget.chapters.length; i++) {
-        // 用与条目一致的动态解析器：搜得到的文字就是列表里看到的文字
-        if (_resolveChapterTitle(i).toLowerCase().contains(query)) {
-          hits.add(i);
-        }
-      }
-      catalogFiltered = hits;
-      return hits;
-    }
-
     final double catalogOffset = _catalogOffsetFor(
       _chapterIndex,
       MediaQuery.sizeOf(context).width,
@@ -2543,175 +2495,55 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
                             color: color.withValues(alpha: 0.6),
                           ),
                         ),
-                      const SizedBox(width: 6),
-                      // 排版从顶栏挪到这里：顶栏要留给待译状态
-                      IconButton(
-                        iconSize: 22,
-                        padding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                        constraints: const BoxConstraints(),
-                        onPressed: () {
-                          Navigator.of(sheetContext).pop();
-                          // 目录面板收起后再开排版，避免两个底部弹层叠着
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (!mounted) return;
-                            _openTypographySheet();
-                          });
-                        },
-                        icon: const Icon(Icons.text_fields_rounded),
-                        color: color,
-                        tooltip: '排版',
-                      ),
                     ],
                   ),
                 ),
                 const Divider(height: 1),
-                // 搜索框常驻：不用先点开某个开关，拉下目录就能直接找章
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-                  child: ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: catalogSearch,
-                    builder:
-                        (
-                          BuildContext context,
-                          TextEditingValue value,
-                          Widget? child,
-                        ) {
-                          return TextField(
-                            controller: catalogSearch,
-                            textInputAction: TextInputAction.search,
-                            style: TextStyle(
-                              fontFamily: SettingsService.instance.fontFamily,
-                              fontSize: 14,
-                              color: color,
-                            ),
-                            decoration: InputDecoration(
-                              isDense: true,
-                              hintText: '搜索章节名',
-                              hintStyle: TextStyle(
-                                fontFamily:
-                                    SettingsService.instance.fontFamily,
-                                fontSize: 14,
-                                color: color.withValues(alpha: 0.45),
-                              ),
-                              prefixIcon: Icon(
-                                Icons.search_rounded,
-                                size: 20,
-                                color: color.withValues(alpha: 0.6),
-                              ),
-                              prefixIconConstraints: const BoxConstraints(
-                                minWidth: 34,
-                                minHeight: 34,
-                              ),
-                              suffixIcon: value.text.isEmpty
-                                  ? null
-                                  : IconButton(
-                                      iconSize: 18,
-                                      padding: EdgeInsets.zero,
-                                      visualDensity: VisualDensity.compact,
-                                      constraints: const BoxConstraints(),
-                                      onPressed: catalogSearch.clear,
-                                      icon: const Icon(Icons.close_rounded),
-                                      color: color.withValues(alpha: 0.6),
-                                      tooltip: '清除',
-                                    ),
-                              suffixIconConstraints: const BoxConstraints(
-                                minWidth: 34,
-                                minHeight: 34,
-                              ),
-                              filled: true,
-                              fillColor: color.withValues(alpha: 0.06),
-                              contentPadding: const EdgeInsets.symmetric(
-                                vertical: 10,
-                              ),
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(20),
-                                borderSide: BorderSide.none,
-                              ),
-                            ),
-                          );
-                        },
-                  ),
-                ),
                 Flexible(
-                  child: ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: catalogSearch,
-                    builder:
-                        (
-                          BuildContext context,
-                          TextEditingValue value,
-                          Widget? child,
-                        ) {
-                          final List<int> indices = filterCatalog(value.text);
-                          if (indices.isEmpty) {
-                            // 搜不到就明确说搜不到，别让用户对着一片空白以为列表没加载
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(
-                                vertical: 28,
-                                horizontal: 16,
-                              ),
-                              child: Text(
-                                '没有匹配「${value.text.trim()}」的章节',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontFamily:
-                                      SettingsService.instance.fontFamily,
-                                  fontSize: 14,
-                                  color: color.withValues(alpha: 0.55),
-                                ),
-                              ),
-                            );
-                          }
-                          return ListView.builder(
-                            controller: catalogController,
-                            itemCount: indices.length,
-                            itemBuilder: (BuildContext context, int position) {
-                              final int index = indices[position];
-                              final bool current = index == _chapterIndex;
-                              final bool read = _readChapters.contains(index);
-                              // 用 InkWell + 自适应高度的文本替代 ListTile：
-                              // 章节名过长时自动换行显示多行，高度随行数增长，不再被固定行高裁剪
-                              return InkWell(
-                                onTap: () {
-                                  _pauseForManualTurn();
-                                  _hideSelectionBar();
-                                  Navigator.of(sheetContext).pop();
-                                  if (index == _chapterIndex) return;
-                                  // 切章后回到纯阅读状态，顶部功能条一并收起
-                                  setState(() => _chromeVisible = false);
-                                  _loadChapter(index);
-                                },
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 16,
-                                    vertical: 14,
-                                  ),
-                                  child: Text(
-                                    _resolveChapterTitle(index),
-                                    softWrap: true,
-                                    style: TextStyle(
-                                      height: 1.4,
-                                      fontFamily:
-                                          SettingsService.instance.fontFamily,
-                                      fontSize: 15.5,
-                                      // 读过的章标题淡一档，不用读完记不住读到哪
-                                      color: current
-                                          ? Theme.of(
-                                              context,
-                                            ).colorScheme.primary
-                                          : read
-                                          ? color.withValues(alpha: 0.55)
-                                          : color,
-                                      fontWeight: current
-                                          ? FontWeight.w600
-                                          : FontWeight.normal,
-                                    ),
-                                  ),
-                                ),
-                              );
-                            },
-                          );
+                  child: ListView.builder(
+                    controller: catalogController,
+                    itemCount: widget.chapters.length,
+                    itemBuilder: (BuildContext context, int index) {
+                      final bool current = index == _chapterIndex;
+                      final bool read = _readChapters.contains(index);
+                      // 用 InkWell + 自适应高度的文本替代 ListTile：
+                      // 章节名过长时自动换行显示多行，高度随行数增长，不再被固定行高裁剪
+                      return InkWell(
+                        onTap: () {
+                          _pauseForManualTurn();
+                          _hideSelectionBar();
+                          Navigator.of(sheetContext).pop();
+                          if (index == _chapterIndex) return;
+                          // 切章后回到纯阅读状态，顶部功能条一并收起
+                          setState(() => _chromeVisible = false);
+                          _loadChapter(index);
                         },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
+                          child: Text(
+                            _resolveChapterTitle(index),
+                            softWrap: true,
+                            style: TextStyle(
+                              height: 1.4,
+                              fontFamily: SettingsService.instance.fontFamily,
+                              fontSize: 15.5,
+                              // 读过的章标题淡一档，不用读完记不住读到哪
+                              color: current
+                                  ? Theme.of(context).colorScheme.primary
+                                  : read
+                                  ? color.withValues(alpha: 0.55)
+                                  : color,
+                              fontWeight: current
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -2721,10 +2553,10 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       },
     ).whenComplete(() {
       // 面板关闭动画收尾时列表可能还在读滚动位置，下一帧再释放控制器
-      Future<void>.delayed(const Duration(milliseconds: 16), () {
-        catalogController.dispose();
-        catalogSearch.dispose();
-      });
+      Future<void>.delayed(
+        const Duration(milliseconds: 16),
+        catalogController.dispose,
+      );
     });
   }
 
@@ -2811,191 +2643,6 @@ class _ReadingModePageState extends ConsumerState<ReadingModePage>
       // 否则之后任何一次重新分页都会把页码错误地落到最后一页
       _pendingChapterEnd = false;
     }
-  }
-}
-
-/// 阅读排版面板：字号与行距的就地调节
-///
-/// 读写都落在 [SettingsService]，与编辑器正文、设置页外观分组共用同一份配置；
-/// 每改一次都回调 [onChanged]，让阅读页立即按新排版重新分页。
-class _ReaderTypographySheet extends StatefulWidget {
-  const _ReaderTypographySheet({required this.onChanged});
-
-  /// 排版变更回调（阅读页据此重建并重新分页）
-  final VoidCallback onChanged;
-
-  @override
-  State<_ReaderTypographySheet> createState() => _ReaderTypographySheetState();
-}
-
-class _ReaderTypographySheetState extends State<_ReaderTypographySheet> {
-  /// 字号可调范围（与编辑器字号下拉档位一致）
-  static const double _minFontSize = 12;
-  static const double _maxFontSize = 48;
-
-  /// 行距可调范围（倍数）
-  static const double _minLineHeight = 1.0;
-  static const double _maxLineHeight = 3.0;
-
-  /// 行距步长
-  static const double _lineHeightStep = 0.1;
-
-  SettingsService get _settings => SettingsService.instance;
-
-  void _apply(VoidCallback change) {
-    change();
-    setState(() {});
-    widget.onChanged();
-  }
-
-  void _changeFontSize(double delta) {
-    final double next = (_settings.fontSize + delta)
-        .clamp(_minFontSize, _maxFontSize)
-        .toDouble();
-    if (next == _settings.fontSize) return;
-    _apply(() {
-      unawaited(_settings.updateFontSize(next));
-    });
-  }
-
-  void _changeLineHeight(double delta) {
-    // 先按步长取一位小数，避免 1.8000000000000003 这类浮点尾巴越调越偏
-    final double next = double.parse(
-      (_settings.lineHeight + delta).toStringAsFixed(1),
-    );
-    if (next < _minLineHeight || next > _maxLineHeight) return;
-    if (next == _settings.lineHeight) return;
-    _apply(() {
-      unawaited(_settings.updateLineHeight(next, debounce: true));
-    });
-  }
-
-  void _restoreDefaults() {
-    _apply(() {
-      unawaited(_settings.updateFontSize(_settings.defaultFontSize));
-      unawaited(_settings.updateLineHeight(_settings.defaultLineHeight));
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final SettingsService settings = _settings;
-    final Color color = ColorUtils.getFontColorForTheme(context);
-    final Color accent = Theme.of(context).colorScheme.primary;
-    final double fontSize = settings.fontSize;
-    final double lineHeight = settings.lineHeight;
-    final bool isDefault =
-        fontSize == settings.defaultFontSize &&
-        lineHeight == settings.defaultLineHeight;
-
-    Widget stepper({
-      required String label,
-      required String value,
-      required VoidCallback? onMinus,
-      required VoidCallback? onPlus,
-    }) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Row(
-          children: <Widget>[
-            SizedBox(
-              width: 56,
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontFamily: settings.fontFamily,
-                  fontSize: 14,
-                  color: color,
-                ),
-              ),
-            ),
-            IconButton(
-              onPressed: onMinus,
-              icon: const Icon(Icons.remove_rounded),
-              color: color,
-              tooltip: '减小$label',
-            ),
-            Expanded(
-              child: Text(
-                value,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontFamily: settings.fontFamily,
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w600,
-                  color: accent,
-                ),
-              ),
-            ),
-            IconButton(
-              onPressed: onPlus,
-              icon: const Icon(Icons.add_rounded),
-              color: color,
-              tooltip: '增大$label',
-            ),
-          ],
-        ),
-      );
-    }
-
-    return SafeArea(
-      top: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-            child: Text(
-              '阅读排版',
-              style: TextStyle(
-                fontFamily: settings.fontFamily,
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: color,
-              ),
-            ),
-          ),
-          stepper(
-            label: '字号',
-            value: '${fontSize.round()}',
-            onMinus: fontSize <= _minFontSize ? null : () => _changeFontSize(-1),
-            onPlus: fontSize >= _maxFontSize ? null : () => _changeFontSize(1),
-          ),
-          stepper(
-            label: '行距',
-            value: lineHeight.toStringAsFixed(1),
-            onMinus: lineHeight <= _minLineHeight
-                ? null
-                : () => _changeLineHeight(-_lineHeightStep),
-            onPlus: lineHeight >= _maxLineHeight
-                ? null
-                : () => _changeLineHeight(_lineHeightStep),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 12, 8),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    '与编辑器正文设置共用，改完立即重排',
-                    style: TextStyle(
-                      fontFamily: settings.fontFamily,
-                      fontSize: 12,
-                      color: color.withValues(alpha: 0.6),
-                    ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: isDefault ? null : _restoreDefaults,
-                  child: const Text('恢复默认'),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
   }
 }
 
