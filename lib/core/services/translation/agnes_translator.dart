@@ -41,9 +41,12 @@ class AgnesTranslator {
 
   /// 单次请求输出上限（token），与 [chunkLimit] 成对调整，否则译文被截断
   ///
-  /// 2000 日文字符译成中文约 2000 余字，加 JSON 包裹后 5000 token 上下，
-  /// 给到 10000 余量充足，长批尾部不易被服务端截断。
-  static const int maxOutputTokens = 10000;
+  /// 模型官方规格：上下文窗口 512K token，单次最大输出 65536 token。
+  /// 2400 日文字符译成中文约 2400 余字，加 JSON 包裹 6000 token 上下，
+  /// 取 30000 是把可用余量拿满、又不贴着 65536 上限，留出协议开销与
+  /// 模型偶发冗长输出的安全边距；真超长时仍由 [TranslationTruncatedException]
+  /// 判掉并走拆批降级，不会把半截译文落库。
+  static const int maxOutputTokens = 30000;
 
   /// 一批最多拼多少段
   ///

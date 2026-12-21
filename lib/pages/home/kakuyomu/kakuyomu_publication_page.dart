@@ -1212,8 +1212,9 @@ class _KakuyomuPublicationPageState extends State<KakuyomuPublicationPage> {
         ? '$tag 筛出 ${_visiblePublications.length} 件 · 本类共 $_totalCount 件' +
             upcomingHint
         : loaded + upcomingHint;
-    // 往后翻页找的时候把动作写出来，和「已加载」区分开
-    final String count = _scanning ? '正在往后翻找…' + base : base;
+    // 往后翻页找的动作不写在状态行里：这一行本来就短，前缀一挤就把
+    // 「共多少件 · 已加载多少件」压掉，翻页时数字一直在跳反而看不清进度。
+    final String count = base;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
       child: Row(
