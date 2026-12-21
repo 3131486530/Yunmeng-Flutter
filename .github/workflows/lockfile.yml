@@ -1,0 +1,63 @@
+name: Sync pubspec.lock
+
+# 应用项目必须锁定依赖版本：pubspec.yaml 变更后在该步骤内解析出 pubspec.lock 并提交回 main，
+# 之后所有构建（debug / release）都用同一套已验证版本，避免上游发新版悄悄进入安装包。
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'pubspec.yaml'
+      - '.github/workflows/lockfile.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lockfile-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.3'
+          channel: stable
+          cache: true
+
+      # 用 upgrade 而不是 get：get 在 lock 已存在时只会原样保留已有版本，
+      # 上游发了新的 patch 也不会进 lock，版本会一直钉在旧版。upgrade 在 pubspec.yaml
+      # 现有约束内解析到最新可满足版本，既推进版本又不会越过 ^ 约束。
+      # 升级结果由后面的 Code audit / Build 流水线验证，异常时回退本次提交即可。
+      - name: Resolve dependencies
+        run: flutter pub upgrade
+
+      - name: Upload lockfile artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pubspec-lock
+          path: pubspec.lock
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Commit lockfile if changed
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f pubspec.lock
+          if git diff --cached --quiet -- pubspec.lock; then
+            echo "pubspec.lock 无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore(deps): 同步 pubspec.lock（Flutter 3.50.3 / Dart 3.14.3 解析结果）"
+          git push origin HEAD:main

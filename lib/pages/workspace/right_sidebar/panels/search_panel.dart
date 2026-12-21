@@ -1,0 +1,681 @@
+import 'dart:async';
+import 'package:material_ui/material_ui.dart';
+import 'package:yunmeng/core/providers/workspace_provider.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_slice.dart';
+import 'package:yunmeng/core/utils/search_query_parser.dart';
+import 'package:yunmeng/core/utils/typography_extension.dart';
+import 'package:yunmeng/shared/widgets/qw_tooltip.dart';
+import 'package:yunmeng/shared/widgets/qw_text_field.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:yunmeng/core/providers/riverpod/workspace_controller.dart';
+
+/// 全文搜索面板
+///
+/// 在右侧边栏中提供全文搜索功能，支持跨章节搜索关键词，
+/// 并可选择同时搜索大纲文件，显示匹配结果列表，
+/// 点击可跳转到对应文件的匹配位置
+class SearchPanel extends ConsumerStatefulWidget {
+  const SearchPanel({super.key});
+
+  @override
+  ConsumerState<SearchPanel> createState() => _SearchPanelState();
+}
+
+class _SearchPanelState extends ConsumerState<SearchPanel> {
+  /// 搜索输入控制器
+  final TextEditingController _searchController = TextEditingController();
+
+  /// 搜索输入焦点节点
+  final FocusNode _searchFocusNode = FocusNode();
+
+  /// 防抖定时器
+  Timer? _debounceTimer;
+
+  /// 行内高亮区间缓存
+  ///
+  /// 搜索结果列表每次通知都会重建可见项，同一行文本与关键词的组合会被反复计算
+  /// （小写化 + 多次 indexOf + 排序）。行文本本身很短，缓存命中率高，
+  /// 这里按「行文本 + 关键词列表」做键缓存区间，超过上限时整体清空重来。
+  final Map<String, List<({int start, int end})>> _highlightRangeCache = {};
+  static const int _highlightRangeCacheLimit = 512;
+
+  @override
+  void initState() {
+    super.initState();
+    // 初始化时填充已有的搜索关键词
+    final provider = ref.read(workspaceStateProvider).instance;
+    _searchController.text = provider.globalSearchQuery;
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _searchFocusNode.dispose();
+    _debounceTimer?.cancel();
+    super.dispose();
+  }
+
+  /// 处理搜索输入变化
+  void _onSearchChanged(String value) {
+    // 清空按钮的显隐跟输入内容同步，不依赖搜索结果通知触发重建
+    if (mounted) setState(() {});
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted) {
+        ref.read(workspaceStateProvider).instance.updateGlobalSearchQuery(value);
+      }
+    });
+  }
+
+  /// 清空搜索内容
+  void _clearSearch() {
+    _searchController.clear();
+    if (mounted) setState(() {});
+    _searchFocusNode.unfocus();
+    ref.read(workspaceStateProvider).instance.updateGlobalSearchQuery('');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Container(
+      color: colorScheme.surface.withValues(alpha: 0.3),
+      child: Column(
+        children: [
+          // 搜索输入区域
+          _buildSearchInput(context),
+
+          // 分隔线
+          Divider(height: 1, thickness: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.3)),
+
+          // 搜索结果区域
+          Expanded(child: _buildSearchResults(context)),
+        ],
+      ),
+    );
+  }
+
+  /// 构建搜索输入区域
+  Widget _buildSearchInput(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    // 输入区只展示搜索范围与结果统计，收窄到这三项即可：
+    // 命中列表原地更新、列表对象引用恒定，结果变化靠 searchStamp 感知，
+    // 不再监听整个工作区，避免编辑器输入等无关通知逐字重建输入区
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.globalSearchIncludeOutlines ?? false,
+        workspace?.isGlobalSearching ?? false,
+        workspace?.searchStamp ?? 0,
+      ),
+    );
+    final provider = ref.read(workspaceStateProvider).instance;
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          // 搜索输入框
+          QwTextField(
+              controller: _searchController,
+              focusNode: _searchFocusNode,
+              onChanged: _onSearchChanged,
+              style: context.bodyMedium,
+              decoration: InputDecoration(
+                hintText: provider.globalSearchIncludeOutlines ? '搜索全部章节与设定...' : '搜索全部章节...',
+                hintStyle: context.bodyMedium?.copyWith(
+                  color: colorScheme.onSurfaceVariant.withValues(alpha: 0.6),
+                  height: 1.8,
+                ),
+                prefixIcon: Icon(Icons.search_rounded, size: 16, color: colorScheme.onSurfaceVariant),
+                suffixIcon: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 多关键词搜索提示图标：点击切换显示
+                    _buildMultiKeywordHint(colorScheme),
+                    // 清空按钮（仅有输入内容时显示）
+                    if (_searchController.text.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.all(8),
+                        child: SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: IconButton(
+                            onPressed: _clearSearch,
+                            tooltip: '清空内容',
+                            icon: Icon(Icons.close_rounded, size: 16),
+                            padding: EdgeInsets.zero,
+                            color: colorScheme.onSurfaceVariant,
+                            hoverColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.08),
+                            highlightColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.12),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+                ),
+              ),
+            ),
+          const SizedBox(height: 8),
+          // 底部行：左侧为搜索范围复选开关，右侧为结果统计
+          Row(
+            children: [
+              _buildIncludeOutlinesCheckbox(context, provider),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: _buildResultSummary(context, provider),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 构建多关键词提示图标
+  Widget _buildMultiKeywordHint(ColorScheme colorScheme) {
+    final hintMessage = '可用 && 连接多个关键词进行交集搜索\n例如：张三 && 李四\n表示搜索同时包含"张三"和"李四"的文件';
+    final icon = Icon(
+      Icons.info_outline_rounded,
+      size: 18,
+      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+    );
+    final child = Padding(
+      padding: EdgeInsets.zero,
+      child: SizedBox(
+        width: 32,
+        height: 32,
+        child: Center(child: icon),
+      ),
+    );
+
+    return TapTooltipTarget(
+      tooltipContent: Text(hintMessage),
+      child: child,
+    );
+  }
+
+  /// 构建搜索范围复选框（是否包含设定文件）
+  ///
+  /// 勾选后全文搜索会同时搜索设定文件（设定项），取消勾选则只搜索正文文件。
+  Widget _buildIncludeOutlinesCheckbox(
+    BuildContext context,
+    WorkspaceProvider provider,
+  ) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final checked = provider.globalSearchIncludeOutlines;
+
+    return CursorTooltipTarget(
+      tooltipContent: const Text('同时搜索设定文件'),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => provider.setGlobalSearchIncludeOutlines(!checked),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // 复选框图标：选中显示实心圆勾，未选中显示空心圆圈
+            Padding(
+              padding: const EdgeInsets.only(right: 1),
+              child: SizedBox(
+                width: 24,
+                height: 24,
+                child: Material(
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(24),
+                  child: InkWell(
+                    onTap: () => provider.setGlobalSearchIncludeOutlines(!checked),
+                    hoverColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.08),
+                    highlightColor: colorScheme.onSurfaceVariant.withValues(alpha: 0.12),
+                    splashColor: Colors.transparent,
+                    borderRadius: BorderRadius.circular(24),
+                    child: Center(
+                      child: Icon(
+                        checked ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                        size: 16,
+                        color: checked
+                            ? colorScheme.primary
+                            : colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Text(
+              '设定',
+              style: context.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 构建结果统计文本
+  Widget _buildResultSummary(BuildContext context, WorkspaceProvider provider) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final totalMatches = provider.globalSearchResults.fold<int>(0, (sum, r) => sum + r.totalMatches);
+    final fileCount = provider.globalSearchResults.length;
+
+    return Text(
+      '共搜索到 $fileCount 个文件 / $totalMatches 处',
+      textAlign: TextAlign.right,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: context.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
+    );
+  }
+
+  /// 构建搜索结果区域
+  Widget _buildSearchResults(BuildContext context) {
+    // 结果区随查询关键词、搜索状态与命中列表变化重建；
+    // 命中列表原地 clear/addAll 无法用引用比较，改用 searchStamp 计数
+    ref.watchWorkspaceSlice(
+      (workspace) => (
+        workspace?.globalSearchQuery ?? '',
+        workspace?.isGlobalSearching ?? false,
+        workspace?.searchStamp ?? 0,
+      ),
+    );
+    final provider = ref.read(workspaceStateProvider).instance;
+
+    // 尚未产生任何命中时才独占展示加载态；
+    // 已经分批拿到结果时继续展示列表，仅在列表尾部提示仍在搜索，
+    // 避免长书搜索长时间只剩一个转圈
+    if (provider.isGlobalSearching && provider.globalSearchResults.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: CircularProgressIndicator(strokeWidth: 2, color: Theme.of(context).colorScheme.primary),
+            ),
+            const SizedBox(height: 12),
+            Text('正在搜索...', style: context.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant)),
+          ],
+        ),
+      );
+    }
+
+    // 未输入关键词
+    if (provider.globalSearchQuery.isEmpty) {
+      return _buildEmptyState(context, icon: Icons.search_rounded, text: '输入关键词开始搜索');
+    }
+
+    // 无匹配结果
+    if (provider.globalSearchResults.isEmpty) {
+      return _buildEmptyState(context, icon: Icons.search_off_rounded, text: '未找到匹配结果');
+    }
+
+    // 显示搜索结果列表
+    return _buildResultList(context, provider);
+  }
+
+  /// 构建空状态提示
+  Widget _buildEmptyState(BuildContext context, {required IconData icon, required String text}) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 36, color: colorScheme.onSurfaceVariant.withValues(alpha: 0.4)),
+          const SizedBox(height: 12),
+          Text(text, style: context.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant.withValues(alpha: 0.6))),
+        ],
+      ),
+    );
+  }
+
+  /// 构建搜索结果列表
+  Widget _buildResultList(BuildContext context, WorkspaceProvider provider) {
+    final colorScheme = Theme.of(context).colorScheme;
+    // 解析多关键词一次，复用给下游高亮逻辑
+    final keywords = SearchQueryParser.parse(provider.globalSearchQuery);
+
+    final bool searching = provider.isGlobalSearching;
+    final int resultCount = provider.globalSearchResults.length;
+
+    return ListView.builder(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      // 搜索进行中时末尾多一行进度提示
+      itemCount: resultCount + (searching ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index >= resultCount) {
+          return _buildSearchingMoreIndicator(context, colorScheme);
+        }
+        final result = provider.globalSearchResults[index];
+        return _buildFileResultItem(context, result, keywords, colorScheme, provider);
+      },
+    );
+  }
+
+  /// 搜索结果列表尾部的「仍在搜索」提示
+  Widget _buildSearchingMoreIndicator(BuildContext context, ColorScheme colorScheme) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          SizedBox(
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 1.6, color: colorScheme.primary),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '正在搜索更多章节...',
+            style: context.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 打开并定位到某条搜索结果
+  ///
+  /// 搜索面板以覆盖式弹窗呈现，定位完成后需要自动关闭，否则会挡住刚打开的正文。
+  Future<void> _openSearchResult(
+    WorkspaceProvider provider,
+    GlobalSearchResult result,
+    GlobalSearchMatchLine matchLine,
+  ) async {
+    await provider.navigateToGlobalSearchResult(result, matchLine);
+    if (!mounted) return;
+    {
+      provider.closeRightSidebar();
+    }
+  }
+
+  /// 构建单个文件的搜索结果项
+  Widget _buildFileResultItem(
+    BuildContext context,
+    GlobalSearchResult result,
+    List<String> keywords,
+    ColorScheme colorScheme,
+    WorkspaceProvider provider,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 文件标题行
+        GestureDetector(
+          onTap: () {
+            // 点击文件标题，跳转到第一个匹配行
+            if (result.matchLines.isNotEmpty) {
+              unawaited(
+                _openSearchResult(provider, result, result.matchLines.first),
+              );
+            }
+          },
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              decoration: BoxDecoration(
+                color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(
+                children: [
+                  // 文件图标（章节或大纲文件）
+                  Icon(
+                    result.isOutline ? Icons.account_tree_outlined : Icons.description_outlined,
+                    size: 14,
+                    color: colorScheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  // 卷名或设定分组名（如有）
+                  if (result.groupName.isNotEmpty) ...[
+                    Text(
+                      '${result.groupName} · ',
+                      style: context.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
+                    ),
+                  ],
+                  // 文件标题
+                  Expanded(
+                    child: Text(
+                      result.title,
+                      style: context.titleSmall?.copyWith(color: colorScheme.onSurface, fontWeight: FontWeight.w600),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  // 匹配数
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: colorScheme.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '${result.totalMatches}',
+                      style: context.labelSmall?.copyWith(color: colorScheme.primary, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // 匹配行列表（最多显示3行）
+        ...result.matchLines
+            .take(3)
+            .map((matchLine) => _buildMatchLineItem(context, result, matchLine, keywords, colorScheme, provider)),
+
+        // 如果还有更多匹配行
+        if (result.matchLines.length > 3)
+          Padding(
+            padding: const EdgeInsets.only(left: 16, bottom: 4),
+            child: Text(
+              '还有 ${result.matchLines.length - 3} 处匹配...',
+              style: context.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant.withValues(alpha: 0.6)),
+            ),
+          ),
+
+        const SizedBox(height: 4),
+      ],
+    );
+  }
+
+  /// 构建单个匹配行项
+  Widget _buildMatchLineItem(
+    BuildContext context,
+    GlobalSearchResult result,
+    GlobalSearchMatchLine matchLine,
+    List<String> keywords,
+    ColorScheme colorScheme,
+    WorkspaceProvider provider,
+  ) {
+    return GestureDetector(
+      onTap: () {
+        unawaited(_openSearchResult(provider, result, matchLine));
+      },
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          margin: const EdgeInsets.only(left: 8),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(4)),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // 行号
+              Container(
+                width: 28,
+                margin: const EdgeInsets.only(right: 6, top: 1),
+                child: Text(
+                  'L${matchLine.lineNumber}',
+                  style: context.labelSmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
+                    fontFeatures: [const FontFeature.tabularFigures()],
+                  ),
+                  textAlign: TextAlign.right,
+                ),
+              ),
+              // 行内容（高亮关键词）
+              Expanded(child: _buildHighlightedText(matchLine.lineContent, keywords, colorScheme)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 构建带关键词高亮的文本
+  ///
+  /// 支持多关键词同时高亮：收集所有关键词在文本中的命中区间，
+  /// 按起始位置排序后合并重叠部分，依次输出普通文本与高亮文本。
+  Widget _buildHighlightedText(String text, List<String> keywords, ColorScheme colorScheme) {
+    // 无关键词时直接返回普通文本
+    if (keywords.isEmpty) {
+      return RichText(
+        text: TextSpan(
+          style: _resultTextStyle(context, colorScheme),
+          text: text,
+        ),
+      );
+    }
+
+    final matches = _highlightRangesOf(text, keywords);
+
+    // 无命中时直接返回普通文本
+    if (matches.isEmpty) {
+      return RichText(
+        text: TextSpan(
+          style: _resultTextStyle(context, colorScheme),
+          text: text,
+        ),
+      );
+    }
+
+    // matches 已在 _highlightRangesOf 内排序并去重叠（只读视图，不可原地排序）
+    // 顺序遍历，拼装 TextSpan
+    final spans = <TextSpan>[];
+    int cursor = 0;
+    for (final m in matches) {
+      if (m.start < cursor) continue; // 跳过已被前一段覆盖的重叠区间
+      // 匹配前的普通文本
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: text.substring(cursor, m.start)));
+      }
+      // 高亮匹配文本
+      spans.add(
+        TextSpan(
+          text: text.substring(m.start, m.end),
+          style: TextStyle(
+            color: colorScheme.primary,
+            fontWeight: FontWeight.w600,
+            backgroundColor: colorScheme.primary.withValues(alpha: 0.15),
+          ),
+        ),
+      );
+      cursor = m.end;
+    }
+    // 末尾剩余普通文本
+    if (cursor < text.length) {
+      spans.add(TextSpan(text: text.substring(cursor)));
+    }
+
+    return RichText(
+      text: TextSpan(
+        style: _resultTextStyle(context, colorScheme),
+        children: spans,
+      ),
+    );
+  }
+
+  /// 搜索结果正文样式：比标签字号大一档，允许整行换行完整显示
+  TextStyle _resultTextStyle(BuildContext context, ColorScheme colorScheme) {
+    return context.bodyMedium?.copyWith(
+          color: colorScheme.onSurface,
+          height: 1.35,
+        ) ??
+        TextStyle(fontSize: 14, height: 1.35, color: colorScheme.onSurface);
+  }
+
+  /// 计算关键词在文本中的命中区间（已排序、已去重叠）
+  ///
+  /// 结果按起始位置升序，起始相同时较长的区间优先；供 span 拼装直接使用。
+  List<({int start, int end})> _highlightRangesOf(
+    String text,
+    List<String> keywords,
+  ) {
+    final String cacheKey = '$text\u0000${keywords.join('\u0001')}';
+    final cached = _highlightRangeCache[cacheKey];
+    if (cached != null) return cached;
+
+    final sourceText = text.toLowerCase();
+
+    // 收集所有关键词的命中区间（以小写比较，区间端点基于原始索引）
+    final matches = <({int start, int end})>[];
+    for (final keyword in keywords) {
+      final k = keyword.toLowerCase();
+      if (k.isEmpty) continue;
+      int searchStart = 0;
+      while (true) {
+        final index = sourceText.indexOf(k, searchStart);
+        if (index == -1) break;
+        matches.add((start: index, end: index + k.length));
+        searchStart = index + k.length;
+      }
+    }
+
+    if (matches.isEmpty) {
+      _cacheHighlightRanges(cacheKey, const []);
+      return const [];
+    }
+
+    // 起始位置升序排序，起始相同时较长的区间优先，确保包含关系下保留更完整的高亮
+    matches.sort((a, b) {
+      final cmp = a.start.compareTo(b.start);
+      if (cmp != 0) return cmp;
+      return b.end.compareTo(a.end);
+    });
+
+    // 顺序遍历，跳过与前一段重叠的区间
+    final merged = <({int start, int end})>[];
+    int cursor = 0;
+    for (final m in matches) {
+      if (m.start < cursor) continue;
+      merged.add(m);
+      cursor = m.end;
+    }
+
+    final result = List<({int start, int end})>.unmodifiable(merged);
+    _cacheHighlightRanges(cacheKey, result);
+    return result;
+  }
+
+  void _cacheHighlightRanges(
+    String key,
+    List<({int start, int end})> ranges,
+  ) {
+    if (_highlightRangeCache.length >= _highlightRangeCacheLimit) {
+      _highlightRangeCache.clear();
+    }
+    _highlightRangeCache[key] = ranges;
+  }
+}

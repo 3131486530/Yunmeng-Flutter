@@ -1,0 +1,290 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:yunmeng/core/services/settings_service.dart';
+
+/// 颜色工具类
+///
+/// 提供十六进制颜色字符串与 Color 对象之间的相互转换，以及从主题获取默认颜色
+class ColorUtils {
+  /// 将十六进制颜色字符串解析为 Color 对象
+  ///
+  /// 支持格式：#RRGGBB 或 #RRGGBBAA
+  /// 解析失败时返回黑色
+  static Color parseHex(String hexColor) {
+    // 长度合法但含非十六进制字符（如云端下发的脏数据 "#GGGGGG"）时，
+    // int.parse 会抛异常并导致整个界面构建失败，这里统一走安全解析
+    return tryParseHex(hexColor) ?? Colors.black;
+  }
+
+  /// 将 Color 对象转换为十六进制颜色字符串（#RRGGBB 格式）
+  static String toHex(Color color) {
+    return '#${((color.r * 255.0).round().clamp(0, 255)).toRadixString(16).padLeft(2, '0').toUpperCase()}'
+        '${((color.g * 255.0).round().clamp(0, 255)).toRadixString(16).padLeft(2, '0').toUpperCase()}'
+        '${((color.b * 255.0).round().clamp(0, 255)).toRadixString(16).padLeft(2, '0').toUpperCase()}';
+  }
+
+  /// 从主题获取默认的正文字体颜色
+  static Color getDefaultFontColor(BuildContext context) {
+    return Theme.of(context).colorScheme.onSurface;
+  }
+
+  /// 从主题获取默认的标题字体颜色
+  static Color getDefaultTitleColor(BuildContext context) {
+    return Theme.of(context).colorScheme.onSurface;
+  }
+
+  /// 解析颜色，如果 hexColor 为 null 则从主题获取默认颜色
+  static Color parseHexOrGetDefault(String? hexColor, BuildContext context, {bool isTitle = false}) {
+    if (hexColor != null) {
+      return parseHex(hexColor);
+    }
+    return isTitle ? getDefaultTitleColor(context) : getDefaultFontColor(context);
+  }
+
+  /// 根据当前主题亮度获取正文字体颜色
+  ///
+  /// 自动判断亮色/暗色主题，从 SettingsService 读取对应主题的颜色配置
+  /// 未设置时回退到主题默认颜色
+  static Color getFontColorForTheme(BuildContext context) {
+    return parseHexOrGetDefault(getFontColorHexForTheme(context), context);
+  }
+
+  /// 根据当前主题亮度获取章节标题颜色
+  ///
+  /// 自动判断亮色/暗色主题，从 SettingsService 读取对应主题的颜色配置
+  /// 未设置时回退到主题默认颜色
+  static Color getChapterTitleColorForTheme(BuildContext context) {
+    return parseHexOrGetDefault(getChapterTitleColorHexForTheme(context), context, isTitle: true);
+  }
+
+  /// 获取当前主题亮度下正文字体颜色的原始 HEX 字符串
+  static String? getFontColorHexForTheme(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark
+        ? SettingsService.instance.fontColorDark
+        : SettingsService.instance.fontColorLight;
+  }
+
+  /// 获取当前主题亮度下大纲标题颜色的原始 HEX 字符串
+  static String? getOutlineTitleColorHexForTheme(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark
+        ? SettingsService.instance.outlineTitleColorDark
+        : SettingsService.instance.outlineTitleColorLight;
+  }
+
+  /// 根据当前主题亮度获取大纲标题颜色（未自定义时使用 [fallback]）
+  static Color getOutlineTitleColorForTheme(BuildContext context, Color fallback) {
+    final String? hex = getOutlineTitleColorHexForTheme(context);
+    if (hex == null || hex.isEmpty) return fallback;
+    return tryParseHex(hex) ?? fallback;
+  }
+
+  /// 更新当前主题亮度下的大纲标题颜色
+  static Future<void> updateOutlineTitleColorForTheme(BuildContext context, String colorHex) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) {
+      await SettingsService.instance.updateOutlineTitleColorDark(colorHex);
+    } else {
+      await SettingsService.instance.updateOutlineTitleColorLight(colorHex);
+    }
+  }
+
+  /// 获取当前主题亮度下大纲正文字体颜色的原始 HEX 字符串
+  static String? getOutlineContentColorHexForTheme(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark
+        ? SettingsService.instance.outlineContentColorDark
+        : SettingsService.instance.outlineContentColorLight;
+  }
+
+  /// 根据当前主题亮度获取大纲正文字体颜色（未自定义时使用 [fallback]）
+  static Color getOutlineContentColorForTheme(BuildContext context, Color fallback) {
+    final String? hex = getOutlineContentColorHexForTheme(context);
+    if (hex == null || hex.isEmpty) return fallback;
+    return tryParseHex(hex) ?? fallback;
+  }
+
+  /// 更新当前主题亮度下的大纲正文字体颜色
+  static Future<void> updateOutlineContentColorForTheme(BuildContext context, String colorHex) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) {
+      await SettingsService.instance.updateOutlineContentColorDark(colorHex);
+    } else {
+      await SettingsService.instance.updateOutlineContentColorLight(colorHex);
+    }
+  }
+
+  /// 获取当前主题亮度下章节标题颜色的原始 HEX 字符串
+  static String? getChapterTitleColorHexForTheme(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark
+        ? SettingsService.instance.chapterTitleColorDark
+        : SettingsService.instance.chapterTitleColorLight;
+  }
+
+  /// 更新当前主题亮度下的正文字体颜色
+  static Future<void> updateFontColorForTheme(BuildContext context, String colorHex) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) {
+      await SettingsService.instance.updateFontColorDark(colorHex);
+    } else {
+      await SettingsService.instance.updateFontColorLight(colorHex);
+    }
+  }
+
+  /// 更新当前主题亮度下的章节标题颜色
+  static Future<void> updateChapterTitleColorForTheme(BuildContext context, String colorHex) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) {
+      await SettingsService.instance.updateChapterTitleColorDark(colorHex);
+    } else {
+      await SettingsService.instance.updateChapterTitleColorLight(colorHex);
+    }
+  }
+
+  /// 安全解析十六进制颜色字符串
+  ///
+  /// 支持格式：#RRGGBB 或 #RRGGBBAA
+  /// 解析失败或字符串不完整时返回 null
+  static Color? tryParseHex(String hexColor) {
+    final String colorStr = hexColor.trim().replaceAll('#', '');
+    // 名称为「安全解析」就必须真的不抛异常：长度合法但字符非法时
+    // 原实现 int.parse 仍会抛 FormatException，这里改为 tryParse
+    if (colorStr.length == 6) {
+      final int? value = int.tryParse('FF$colorStr', radix: 16);
+      return value == null ? null : Color(value);
+    } else if (colorStr.length == 8) {
+      final int? value = int.tryParse(colorStr, radix: 16);
+      return value == null ? null : Color(value);
+    }
+    return null;
+  }
+
+  /// 私有构造函数，防止实例化
+  ColorUtils._();
+
+  /// 对话高亮默认颜色（亮色主题）
+  static const Color _defaultDialogueHighlightColorLight = Color(0xFFB8560F);
+
+  /// 对话高亮默认颜色（暗色主题）
+  static const Color _defaultDialogueHighlightColorDark = Color(0xFFE8A050);
+
+  /// 根据当前主题亮度获取对话高亮颜色
+  ///
+  /// 自动判断亮色/暗色主题，从 SettingsService 读取对应主题的颜色配置
+  /// 未设置时回退到默认颜色
+  static Color getDialogueHighlightColorForTheme(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hexColor = isDark
+        ? SettingsService.instance.dialogueHighlightColorDark
+        : SettingsService.instance.dialogueHighlightColorLight;
+    if (hexColor != null) {
+      return parseHex(hexColor);
+    }
+    return isDark ? _defaultDialogueHighlightColorDark : _defaultDialogueHighlightColorLight;
+  }
+
+  /// 获取当前主题亮度下对话高亮颜色的原始 HEX 字符串
+  static String? getDialogueHighlightColorHexForTheme(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark
+        ? SettingsService.instance.dialogueHighlightColorDark
+        : SettingsService.instance.dialogueHighlightColorLight;
+  }
+
+  /// 更新当前主题亮度下的对话高亮颜色
+  static Future<void> updateDialogueHighlightColorForTheme(BuildContext context, String? colorHex) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) {
+      await SettingsService.instance.updateDialogueHighlightColorDark(colorHex);
+    } else {
+      await SettingsService.instance.updateDialogueHighlightColorLight(colorHex);
+    }
+  }
+
+  // ================= 光标颜色 =================
+
+  /// 获取当前主题亮度下光标颜色的原始 HEX 字符串
+  ///
+  /// 返回 null 表示跟随主题主色
+  static String? getCursorColorHexForTheme(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark
+        ? SettingsService.instance.cursorColorDark
+        : SettingsService.instance.cursorColorLight;
+  }
+
+  /// 根据当前主题亮度获取光标颜色（未自定义时使用 [fallback]）
+  static Color getCursorColorForTheme(BuildContext context, Color fallback) {
+    final String? hex = getCursorColorHexForTheme(context);
+    if (hex == null || hex.isEmpty) return fallback;
+    return tryParseHex(hex) ?? fallback;
+  }
+
+  /// 更新当前主题亮度下的光标颜色
+  ///
+  /// [colorHex] 为 null 表示恢复跟随主题主色
+  static Future<void> updateCursorColorForTheme(BuildContext context, String? colorHex) async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) {
+      await SettingsService.instance.updateCursorColorDark(colorHex);
+    } else {
+      await SettingsService.instance.updateCursorColorLight(colorHex);
+    }
+  }
+
+  // ================= 编辑器背景色 =================
+
+  /// 纸张背景淡化时，纸张外背景相对纸张颜色的调整强度
+  static const double _paperDimOverlayAlpha = 0.03;
+
+  /// 编辑器默认背景色（跟随主题）
+  ///
+  /// 取主题中层级最低的容器色，作为正文与大纲编辑区以及纸张的基础底色
+  static Color getDefaultEditorBackgroundColor(BuildContext context) {
+    return Theme.of(context).colorScheme.surfaceContainerLowest;
+  }
+
+  /// 根据当前主题亮度获取编辑器背景色
+  ///
+  /// 自定义模式下取对应主题亮度的自定义颜色，否则回退到主题默认底色
+  static Color getEditorBackgroundColorForTheme(BuildContext context) {
+    final String? hexColor = getEditorBackgroundColorHexForTheme(context);
+    return hexColor != null ? parseHex(hexColor) : getDefaultEditorBackgroundColor(context);
+  }
+
+  /// 获取当前主题亮度下编辑器背景色的原始 HEX 字符串
+  ///
+  /// 仅在自定义模式下返回已配置的颜色，跟随主题模式返回 null
+  static String? getEditorBackgroundColorHexForTheme(BuildContext context) {
+    if (SettingsService.instance.editorBackgroundMode != 'custom') return null;
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark
+        ? SettingsService.instance.editorBackgroundColorDark
+        : SettingsService.instance.editorBackgroundColorLight;
+  }
+
+  /// 更新当前主题亮度下的编辑器背景色
+  static Future<void> updateEditorBackgroundColorForTheme(BuildContext context, String colorHex) async {
+    final bool isDark = Theme.of(context).brightness == Brightness.dark;
+    if (isDark) {
+      await SettingsService.instance.updateEditorBackgroundColorDark(colorHex);
+    } else {
+      await SettingsService.instance.updateEditorBackgroundColorLight(colorHex);
+    }
+  }
+
+  /// 纸张模式下纸张外的背景色
+  ///
+  /// 未开启淡化时与纸张颜色保持一致；开启后依据纸张明度向其对比方向微调，
+  /// 使纸张外的背景弱于纸张，从而突出纸张轮廓
+  static Color getPaperOutsideBackgroundColor(BuildContext context) {
+    final Color paperColor = getEditorBackgroundColorForTheme(context);
+    if (!SettingsService.instance.dimPaperBackground) {
+      return paperColor;
+    }
+    final bool paperIsLight = paperColor.computeLuminance() > 0.5;
+    final Color overlay = paperIsLight ? Colors.black : Colors.white;
+    return Color.alphaBlend(overlay.withValues(alpha: _paperDimOverlayAlpha), paperColor);
+  }
+}

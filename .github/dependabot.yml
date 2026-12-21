@@ -1,0 +1,19 @@
+version: 2
+updates:
+  # Dart / Flutter 依赖：每周检查一次，有新版就开 PR，由 CI 兜底验证
+  - package-ecosystem: "pub"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      # path 由 Flutter SDK 绑定，不允许单独升级
+      - dependency-name: "path"
+      # re_editor 的源码已 vendor 进 third_party 并改过 import，升级必须人工同步；
+      # flex_color_picker / flex_seed_scheme 已回归 pub.dev 直接依赖，不再需要忽略
+      - dependency-name: "re_editor"
