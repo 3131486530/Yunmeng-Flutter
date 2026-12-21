@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -297,6 +298,123 @@ HighlightComputeResult computeHighlightRanges(HighlightComputeRequest request) {
   );
 }
 
+/// 出向回包中单条高亮范围占用的 int32 槽位数
+///
+/// 槽位布局：start、end、颜色 ARGB、priority、background(0/1)、
+/// 字重索引(-1 表示 null)、装饰线位掩码(-1 表示 null)、
+/// 装饰线颜色存在标志(0/1)、装饰线颜色 ARGB。
+/// 全部压成定长整数槽，省掉逐条对象跨 isolate 的序列化开销。
+const int _rangeSlotCount = 9;
+const int _absentCode = -1;
+const Color _blankRangeColor = Color(0x00000000);
+const HighlightRange _blankRange = HighlightRange(0, 0, _blankRangeColor, 0);
+
+int _fontWeightCode(FontWeight? weight) =>
+    weight == null ? _absentCode : weight.index;
+
+int _decorationCode(TextDecoration? decoration) {
+  if (decoration == null) return _absentCode;
+  int code = 0;
+  if (decoration.contains(TextDecoration.underline)) code |= 1;
+  if (decoration.contains(TextDecoration.overline)) code |= 2;
+  if (decoration.contains(TextDecoration.lineThrough)) code |= 4;
+  return code;
+}
+
+TextDecoration? _decorationOf(int code) {
+  if (code == _absentCode) return null;
+  switch (code) {
+    case 0:
+      return TextDecoration.none;
+    case 1:
+      return TextDecoration.underline;
+    case 2:
+      return TextDecoration.overline;
+    case 4:
+      return TextDecoration.lineThrough;
+  }
+  final List<TextDecoration> parts = <TextDecoration>[
+    if ((code & 1) != 0) TextDecoration.underline,
+    if ((code & 2) != 0) TextDecoration.overline,
+    if ((code & 4) != 0) TextDecoration.lineThrough,
+  ];
+  return parts.isEmpty ? TextDecoration.none : TextDecoration.combine(parts);
+}
+
+FontWeight? _fontWeightOf(int code) {
+  if (code < 0 || code >= FontWeight.values.length) return null;
+  return FontWeight.values[code];
+}
+
+Color _colorOfArgb32(int argb) => Color.fromARGB(
+      (argb >> 24) & 0xFF,
+      (argb >> 16) & 0xFF,
+      (argb >> 8) & 0xFF,
+      argb & 0xFF,
+    );
+
+/// 把范围列表打包为可零拷贝转移的字节块
+TransferableTypedData _packRanges(List<HighlightRange> ranges) {
+  final Int32List packed = Int32List(ranges.length * _rangeSlotCount);
+  int slot = 0;
+  for (final HighlightRange range in ranges) {
+    final Color? decorationColor = range.decorationColor;
+    packed[slot] = range.start;
+    packed[slot + 1] = range.end;
+    packed[slot + 2] = range.color.toARGB32();
+    packed[slot + 3] = range.priority;
+    packed[slot + 4] = range.background ? 1 : 0;
+    packed[slot + 5] = _fontWeightCode(range.fontWeight);
+    packed[slot + 6] = _decorationCode(range.decoration);
+    packed[slot + 7] = decorationColor == null ? 0 : 1;
+    packed[slot + 8] = decorationColor == null ? 0 : decorationColor.toARGB32();
+    slot += _rangeSlotCount;
+  }
+  return TransferableTypedData.fromList(<TypedData>[packed]);
+}
+
+/// 主 isolate 侧把字节块还原为范围列表
+List<HighlightRange> _unpackRanges(TransferableTypedData data) {
+  final Int32List packed = data.materialize().asInt32List();
+  if (packed.length % _rangeSlotCount != 0) {
+    throw StateError('高亮范围字节长度不合法');
+  }
+  final int count = packed.length ~/ _rangeSlotCount;
+  final List<HighlightRange> ranges =
+      List<HighlightRange>.filled(count, _blankRange);
+  int slot = 0;
+  for (int i = 0; i < count; i++) {
+    ranges[i] = HighlightRange(
+      packed[slot],
+      packed[slot + 1],
+      _colorOfArgb32(packed[slot + 2]),
+      packed[slot + 3],
+      background: packed[slot + 4] != 0,
+      fontWeight: _fontWeightOf(packed[slot + 5]),
+      decoration: _decorationOf(packed[slot + 6]),
+      decorationColor:
+          packed[slot + 7] == 0 ? null : _colorOfArgb32(packed[slot + 8]),
+    );
+    slot += _rangeSlotCount;
+  }
+  return ranges;
+}
+
+/// 偏移数组同样走定长整数数组，避免装箱整数列表
+Int32List _packInts(List<int> values) {
+  final Int32List packed = Int32List(values.length);
+  for (int i = 0; i < values.length; i++) {
+    packed[i] = values[i];
+  }
+  return packed;
+}
+
+List<int> _unpackInts(Object? payload) {
+  if (payload is Int32List) return payload;
+  if (payload is List) return List<int>.from(payload);
+  throw StateError('高亮解析结果缺少偏移数组');
+}
+
 /// 后台 worker 入口
 ///
 /// 顶层函数，不接受任何闭包上下文；收到请求后在自身 isolate 内解析，
@@ -321,10 +439,10 @@ void _highlightWorkerEntry(SendPort toMain) {
       final HighlightComputeResult result = computeHighlightRanges(request);
       toMain.send(<Object>[
         seq,
-        result.ranges,
-        result.lineStarts,
-        result.outlineStarts,
-        result.outlineEnds,
+        _packRanges(result.ranges),
+        _packInts(result.lineStarts),
+        _packInts(result.outlineStarts),
+        _packInts(result.outlineEnds),
         result.outlineKeywords,
       ]);
     } catch (_) {
@@ -669,20 +787,27 @@ class HighlightRangeExecutor {
     if (completer == null) return;
     _pending.remove(seq);
     // worker 回包缺项说明协议对不上，按失败处理，别让越界访问抛到端口回调里
-    if (message[1] == null || message.length < 6) {
+    if (message[1] is! TransferableTypedData || message.length < 6) {
       if (!completer.isCompleted) completer.completeError(StateError('高亮解析失败'));
       return;
     }
     if (completer.isCompleted) return;
-    completer.complete(
-      HighlightComputeResult(
-        ranges: List<HighlightRange>.from(message[1] as List),
-        lineStarts: List<int>.from(message[2] as List),
-        outlineStarts: List<int>.from(message[3] as List),
-        outlineEnds: List<int>.from(message[4] as List),
-        outlineKeywords: List<String>.from(message[5] as List),
-      ),
-    );
+    try {
+      completer.complete(
+        HighlightComputeResult(
+          ranges: _unpackRanges(message[1] as TransferableTypedData),
+          lineStarts: _unpackInts(message[2]),
+          outlineStarts: _unpackInts(message[3]),
+          outlineEnds: _unpackInts(message[4]),
+          outlineKeywords: List<String>.from(message[5] as List),
+        ),
+      );
+    } catch (_) {
+      // 字节块与当前协议对不上时按失败处理，由调用方降级为同步解析
+      if (!completer.isCompleted) {
+        completer.completeError(StateError('高亮解析结果解包失败'));
+      }
+    }
   }
 
   /// 结算所有等待中的请求，避免调用方空等到超时
