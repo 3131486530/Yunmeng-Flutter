@@ -13,6 +13,7 @@ import 'package:yunmeng/core/services/database_service.dart';
 import 'package:yunmeng/core/startup/deferred_bootstrap.dart';
 import 'package:yunmeng/core/services/cloud_sync/cloud_sync_service.dart';
 import 'package:yunmeng/core/services/font_service.dart';
+import 'package:yunmeng/core/services/kakuyomu/kakuyomu_cover_cache.dart';
 import 'package:yunmeng/core/services/settings_service.dart';
 import 'package:yunmeng/core/services/cache_services/misc_cache_service.dart';
 import 'package:yunmeng/core/services/cache_services/window_cache_service.dart';
@@ -84,6 +85,10 @@ void main(List<String> args) async {
   // 这段时间点击没有任何界面可以响应。
   _postFrameServicesReady = _initializePostFrameServices();
 
+  // 封面缓存预热要把上次留下的封面读回内存，读盘同样等首帧之后再跑，
+  // 轻小说列表打开时首帧就能直接出图
+  _warmUpCoverCache();
+
   // 过期备份清理要遍历全部备份目录，同样等首帧之后再跑
   _scheduleBackupCleanup();
 
@@ -101,6 +106,15 @@ Future<void> _preopenDatabase() async {
   } catch (e) {
     debugPrint('数据库预打开失败（不影响启动）: $e');
   }
+}
+
+/// 首帧之后预热书籍化封面的磁盘缓存
+///
+/// 把上次启动留下的封面读回内存，翻过的书再打开是直接出图；预热失败只是少省
+/// 一次读盘，不影响正常的下载与重试。
+Future<void> _warmUpCoverCache() async {
+  await _waitFirstFrame();
+  await KakuyomuCoverCache.instance.warmUp();
 }
 
 /// 等首帧绘制完成
