@@ -116,7 +116,50 @@ class ReEditorSpanBuilder {
   Color _sensitiveColorCache = const Color(0xFFCF1818);
 
   /// 行首空白（含首行缩进的全角空格）匹配式
+  ///
+  /// 常规空白改由 [_commonLeadingSpace] 逐码元判定，这里只在遇到判定集合
+  /// 之外的边界码元时兜底，保证与改动前的正则判定逐字节一致。
   static final RegExp _leadingWhitespace = RegExp(r'^[\u3000\s]+');
+
+  /// 缓存：上一份合成好的基础排版样式
+  ///
+  /// 逐行渲染都会拿同一个源样式叠加同一批排版设置，每行都 copyWith 一遍等于
+  /// 每帧凭空造出与行数相同数量的 TextStyle；源样式实例与六项排版设置都没变
+  /// 时直接复用上一次的结果（含专注淡出、去下划线两份）。
+  TextStyle? _baseStyleSource;
+  TextStyle? _baseStyleCached;
+  TextStyle? _baseStylePlainCached;
+  String _baseStyleFontFamily = '';
+  double _baseStyleFontSize = 0;
+  double _baseStyleLineHeight = 0;
+  bool _baseStyleBold = false;
+  bool _baseStyleItalic = false;
+  bool _baseStyleUnderline = false;
+  bool _baseStyleDimmed = false;
+
+  /// 缓存：上一份合成好的范围高亮样式
+  ///
+  /// 相邻范围多半共用同一份配色与装饰（敏感词整章同色），逐段 copyWith 是
+  /// 纯重复劳动；基础样式实例与范围属性都没变时复用上一次的样式实例。
+  TextStyle? _rangeStyleBase;
+  TextStyle? _rangeStyleCached;
+  Color? _rangeStyleColor;
+  FontWeight? _rangeStyleWeight;
+  TextDecoration? _rangeStyleDecoration;
+  Color? _rangeStyleDecorationColor;
+  bool _rangeStyleBackground = false;
+  bool _rangeStyleValid = false;
+
+  /// 缓存：上一份句首加粗放大样式
+  TextStyle? _leadStyleSource;
+  TextStyle? _leadStyleCached;
+
+  /// 缓存：专注模式淡出色复用表
+  ///
+  /// 专注模式下每行每一段都要把颜色按固定系数压暗，配色只有少数几种，逐段
+  /// 新建 Color 纯属重复；表满整表作废，避免长期运行无界增长。
+  static const int _dimColorCacheLimit = 64;
+  final Map<Color, Color> _dimColorCache = <Color, Color>{};
 
   /// 缓存：按优先级合并后的全文高亮范围（按起始偏移升序）
   List<HighlightRange> _ranges = const [];
@@ -231,16 +274,45 @@ class ReEditorSpanBuilder {
         focusHighlightLines.isNotEmpty &&
         !focusHighlightLines.contains(index);
     // 叠加编辑器的排版设置（CodeEditorStyle 未覆盖的部分）
-    TextStyle baseStyle = style.copyWith(
-      fontFamily: settings.fontFamily,
-      fontSize: settings.fontSize,
-      height: settings.lineHeight,
-      fontWeight: settings.isBold ? FontWeight.bold : FontWeight.normal,
-      fontStyle: settings.isItalic ? FontStyle.italic : FontStyle.normal,
-      decoration: settings.isUnderline ? TextDecoration.underline : TextDecoration.none,
-    );
-    if (focusDimmed) {
-      baseStyle = _dimStyle(baseStyle);
+    // 同一份源样式 + 同一批设置是逐行重复的输入，命中单槽缓存就不再构造
+    final TextStyle baseStyle;
+    final TextStyle plainStyleHint;
+    if (identical(style, _baseStyleSource) &&
+        focusDimmed == _baseStyleDimmed &&
+        settings.fontFamily == _baseStyleFontFamily &&
+        settings.fontSize == _baseStyleFontSize &&
+        settings.lineHeight == _baseStyleLineHeight &&
+        settings.isBold == _baseStyleBold &&
+        settings.isItalic == _baseStyleItalic &&
+        settings.isUnderline == _baseStyleUnderline) {
+      baseStyle = _baseStyleCached!;
+      plainStyleHint = _baseStylePlainCached!;
+    } else {
+      TextStyle composed = style.copyWith(
+        fontFamily: settings.fontFamily,
+        fontSize: settings.fontSize,
+        height: settings.lineHeight,
+        fontWeight: settings.isBold ? FontWeight.bold : FontWeight.normal,
+        fontStyle: settings.isItalic ? FontStyle.italic : FontStyle.normal,
+        decoration: settings.isUnderline ? TextDecoration.underline : TextDecoration.none,
+      );
+      if (focusDimmed) {
+        composed = _dimStyle(composed);
+      }
+      baseStyle = composed;
+      plainStyleHint = settings.isUnderline
+          ? composed.copyWith(decoration: TextDecoration.none)
+          : composed;
+      _baseStyleSource = style;
+      _baseStyleDimmed = focusDimmed;
+      _baseStyleFontFamily = settings.fontFamily;
+      _baseStyleFontSize = settings.fontSize;
+      _baseStyleLineHeight = settings.lineHeight;
+      _baseStyleBold = settings.isBold;
+      _baseStyleItalic = settings.isItalic;
+      _baseStyleUnderline = settings.isUnderline;
+      _baseStyleCached = baseStyle;
+      _baseStylePlainCached = plainStyleHint;
     }
 
     final String lineText = codeLine.text;
@@ -252,8 +324,8 @@ class ReEditorSpanBuilder {
     if (lineRanges.isEmpty && indentLength == 0 && leads.isEmpty) {
       return TextSpan(text: lineText, style: baseStyle);
     }
-    final TextStyle plainStyle =
-        indentLength > 0 ? baseStyle.copyWith(decoration: TextDecoration.none) : baseStyle;
+    // 行首缩进只在开启下划线时才有长度，去下划线的那一份随基础样式一起缓存
+    final TextStyle plainStyle = indentLength > 0 ? plainStyleHint : baseStyle;
 
     final List<InlineSpan> spans = [];
     int cursor = 0;
@@ -282,16 +354,38 @@ class ReEditorSpanBuilder {
       if (end > start) {
         // 淡化时高亮色同样降低不透明度，否则被淡化的段落仍会被高亮抢走视线
         final Color rangeColor = focusDimmed ? _dimColor(range.color) : range.color;
-        // 查找匹配以文字底色标识，其余高亮覆盖文字颜色并可按范围叠加字重
-        TextStyle highlightStyle = range.background
-            ? baseStyle.copyWith(backgroundColor: rangeColor)
-            : baseStyle.copyWith(color: rangeColor, fontWeight: _resolveFontWeight(baseStyle, range.fontWeight));
-        // 范围自带装饰线时叠加到文字上（敏感词以删除线标识）
-        if (range.decoration != null) {
-          highlightStyle = highlightStyle.copyWith(
-            decoration: range.decoration,
-            decorationColor: range.decorationColor,
-          );
+        // 基础样式与范围属性都没变时复用上一次合成好的样式实例：相邻范围
+        // 多半同色同装饰（敏感词整章同色），逐段 copyWith 是纯重复劳动
+        final TextStyle highlightStyle;
+        if (_rangeStyleValid &&
+            identical(baseStyle, _rangeStyleBase) &&
+            identical(rangeColor, _rangeStyleColor) &&
+            range.background == _rangeStyleBackground &&
+            range.fontWeight == _rangeStyleWeight &&
+            range.decoration == _rangeStyleDecoration &&
+            range.decorationColor == _rangeStyleDecorationColor) {
+          highlightStyle = _rangeStyleCached!;
+        } else {
+          // 查找匹配以文字底色标识，其余高亮覆盖文字颜色并可按范围叠加字重
+          TextStyle composed = range.background
+              ? baseStyle.copyWith(backgroundColor: rangeColor)
+              : baseStyle.copyWith(color: rangeColor, fontWeight: _resolveFontWeight(baseStyle, range.fontWeight));
+          // 范围自带装饰线时叠加到文字上（敏感词以删除线标识）
+          if (range.decoration != null) {
+            composed = composed.copyWith(
+              decoration: range.decoration,
+              decorationColor: range.decorationColor,
+            );
+          }
+          highlightStyle = composed;
+          _rangeStyleValid = true;
+          _rangeStyleBase = baseStyle;
+          _rangeStyleColor = rangeColor;
+          _rangeStyleBackground = range.background;
+          _rangeStyleWeight = range.fontWeight;
+          _rangeStyleDecoration = range.decoration;
+          _rangeStyleDecorationColor = range.decorationColor;
+          _rangeStyleCached = composed;
         }
         final String? keyword = _outlineKeywordFor(range.start, range.end);
         _appendSpans(
@@ -344,7 +438,7 @@ class ReEditorSpanBuilder {
       final int end = lead.end < to ? lead.end : to;
       spans.add(_decoratedSpan(
         lineText.substring(lead.start, end),
-        SentenceLeadStyle.emphasize(style),
+        _leadStyleOf(style),
         annotationKeyword,
       ));
       cursor = end;
@@ -352,6 +446,19 @@ class ReEditorSpanBuilder {
     if (cursor < to) {
       spans.add(_decoratedSpan(lineText.substring(cursor, to), style, annotationKeyword));
     }
+  }
+
+  /// 句首加粗放大样式
+  ///
+  /// 同一行内各句首个字符共用同一份基础样式，逐句再 copyWith 一遍没有意义；
+  /// 源样式实例未变时复用上一次的结果。
+  TextStyle _leadStyleOf(TextStyle style) {
+    final TextStyle? cached = _leadStyleCached;
+    if (cached != null && identical(style, _leadStyleSource)) return cached;
+    final TextStyle lead = SentenceLeadStyle.emphasize(style);
+    _leadStyleSource = style;
+    _leadStyleCached = lead;
+    return lead;
   }
 
   /// 生成文本片段：关键词命中段需要保留悬停注解，其余为普通 TextSpan
@@ -440,8 +547,36 @@ class ReEditorSpanBuilder {
     _sentenceLeadText = text;
   }
 
-  /// 计算行首连续空白字符的数量（首行缩进等）
-  int _leadingWhitespaceLength(String text) => _leadingWhitespace.matchAsPrefix(text)?.end ?? 0;
+  /// 计算行首连续空白字符的数量（首行缩进等，含全角空格）
+  ///
+  /// 原来每行都跑一次正则匹配，长行短行一样要付匹配引擎的开销；改成逐码元
+  /// 判定，集合取自 ECMAScript 的 `\s` 规范空白，开头不是空白时立刻返回 0。
+  /// 与引擎实现相关、判定集合外的边界码元（NBSP、BOM）交回正则定夺，保证
+  /// 与改动前的判定完全一致。
+  int _leadingWhitespaceLength(String text) {
+    final int length = text.length;
+    int i = 0;
+    while (i < length) {
+      final int unit = text.codeUnitAt(i);
+      if (unit == 0x00A0 || unit == 0xFEFF) {
+        return _leadingWhitespace.matchAsPrefix(text)?.end ?? 0;
+      }
+      if (!_commonLeadingSpace(unit)) break;
+      i++;
+    }
+    return i;
+  }
+
+  /// 常见行首空白码元（ECMAScript `\s` 规范集合的子集，判定结果与正则一致）
+  static bool _commonLeadingSpace(int unit) {
+    if (unit == 0x20) return true;
+    if (unit >= 0x09 && unit <= 0x0D) return true;
+    if (unit == 0x1680) return true;
+    if (unit >= 0x2000 && unit <= 0x200A) return true;
+    if (unit == 0x2028 || unit == 0x2029) return true;
+    if (unit == 0x202F || unit == 0x205F) return true;
+    return unit == 0x3000;
+  }
 
   /// 专注模式：把文字颜色压到淡出透明度
   ///
@@ -453,7 +588,17 @@ class ReEditorSpanBuilder {
   }
 
   /// 专注模式：按固定系数降低颜色不透明度
-  Color _dimColor(Color color) => color.withValues(alpha: color.a * focusDimOpacity);
+  ///
+  /// 配色只有少数几种，同一份颜色的淡出结果逐段重算没有意义：按源色缓存
+  /// 结果实例，命中直接返回；表满整表作废，避免长期运行无界增长。
+  Color _dimColor(Color color) {
+    final Color? cached = _dimColorCache[color];
+    if (cached != null) return cached;
+    final Color dimmed = color.withValues(alpha: color.a * focusDimOpacity);
+    if (_dimColorCache.length >= _dimColorCacheLimit) _dimColorCache.clear();
+    _dimColorCache[color] = dimmed;
+    return dimmed;
+  }
 
   /// 解析高亮范围的字重
   ///
