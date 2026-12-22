@@ -634,7 +634,21 @@ class _KakuyomuPageState extends ConsumerState<KakuyomuPage> {
   /// 我的收藏入口：喜欢的小说收一本就在这里，不用每次重新搜
   Widget _buildFavoriteEntry(BuildContext context) {
     final ColorScheme colorScheme = Theme.of(context).colorScheme;
-    final int count = KakuyomuFavorites.instance.count;
+    final List<KakuyomuFavorite> items = KakuyomuFavorites.instance.items;
+    final int count = items.length;
+    // 入口副标题用「最近收藏」而不是当前排序的第一本：排序换成按标题时
+    // 这里也不该跟着跳，最近收的是哪本始终是同一个答案
+    KakuyomuFavorite? latest;
+    for (final KakuyomuFavorite item in items) {
+      if (latest == null || item.savedAt.isAfter(latest.savedAt)) {
+        latest = item;
+      }
+    }
+    final String subtitle = count == 0
+        ? '还没收藏作品，作品页点星标即可收藏'
+        : (latest == null
+            ? '已收藏 $count 部作品'
+            : '已收藏 $count 部 · 最近《${latest.displayTitle}》');
     return InkWell(
       borderRadius: BorderRadius.circular(12),
       onTap: _openFavorites,
@@ -665,7 +679,9 @@ class _KakuyomuPageState extends ConsumerState<KakuyomuPage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    count == 0 ? '还没收藏作品，作品页点星标即可收藏' : '已收藏 $count 部作品',
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: context.bodySmall?.copyWith(
                       color:
                           colorScheme.onSecondaryContainer.withValues(alpha: 0.8),

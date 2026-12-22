@@ -164,16 +164,22 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
               _buildSearchField(context),
               _buildSummary(context),
               Expanded(
-                child: visible.isEmpty
-                    ? _buildNoResult(context)
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
-                        itemCount: visible.length,
-                        separatorBuilder: (BuildContext context, int index) =>
-                            const SizedBox(height: 8),
-                        itemBuilder: (BuildContext context, int index) =>
-                            _buildItem(context, visible[index]),
-                      ),
+                child: RefreshIndicator(
+                  onRefresh: _loadProgress,
+                  child: visible.isEmpty
+                      ? (_onlyUpdated
+                          ? _buildFilteredEmpty(context)
+                          : _buildNoResult(context))
+                      : ListView.separated(
+                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          itemCount: visible.length,
+                          separatorBuilder: (BuildContext context, int index) =>
+                              const SizedBox(height: 8),
+                          itemBuilder: (BuildContext context, int index) =>
+                              _buildItem(context, visible[index]),
+                        ),
+                ),
               ),
             ],
           );
@@ -249,6 +255,48 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
     return updated.isAfter(baseline);
   }
 
+  /// 只看有更新却没结果：给一条回到全部收藏的路
+  Widget _buildFilteredEmpty(BuildContext context) {
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 48, 24, 0),
+          child: Column(
+            children: <Widget>[
+              Icon(
+                Icons.check_circle_outline_rounded,
+                size: 40,
+                color: colorScheme.outline,
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '收藏的作品都读过了',
+                style: context.titleSmall?.copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '站点上有新章节时会在这里出现',
+                textAlign: TextAlign.center,
+                style: context.bodySmall?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                onPressed: () => setState(() => _onlyUpdated = false),
+                child: const Text('看全部收藏'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   /// 顶部统计：共几部收藏、其中几部在站点上更新过
   Widget _buildSummary(BuildContext context) {
     final List<KakuyomuFavorite> items = KakuyomuFavorites.instance.items;
@@ -267,11 +315,16 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
           ),
           if (updates > 0) ...<Widget>[
             const SizedBox(width: 8),
-            Text(
-              '$updates 部有更新',
-              style: context.bodySmall?.copyWith(
-                color: colorScheme.error,
-                fontWeight: FontWeight.w600,
+            GestureDetector(
+              onTap: () => setState(() => _onlyUpdated = !_onlyUpdated),
+              child: Text(
+                '$updates 部有更新',
+                style: context.bodySmall?.copyWith(
+                  color: colorScheme.error,
+                  fontWeight: FontWeight.w600,
+                  decoration: TextDecoration.underline,
+                  decorationColor: colorScheme.error,
+                ),
               ),
             ),
           ],
