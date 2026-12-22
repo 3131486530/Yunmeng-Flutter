@@ -440,6 +440,8 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: () => _openWork(context, favorite),
+          // 左滑是单向操作，长按给一条不依赖手势方向的入口
+          onLongPress: () => _showEntryActions(context, favorite),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
             child: Row(
@@ -476,7 +478,7 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
                             ),
                             const SizedBox(width: 4),
                             Text(
-                              '读到第 ${progress.index + 1} 话 · ${_formatDate(progress.readAt)}',
+                              '读到第 ${progress.index + 1} 话 · ${_formatReadAt(progress.readAt)}',
                               style: context.bodySmall?.copyWith(
                                 color: colorScheme.primary,
                               ),
@@ -508,6 +510,50 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
         ),
       ),
     );
+  }
+
+  /// 长按条目：给一个不依赖左滑方向的入口，误滑之后不用重新搜一遍再加回来
+  Future<void> _showEntryActions(
+    BuildContext context,
+    KakuyomuFavorite favorite,
+  ) async {
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              ListTile(
+                leading: const Icon(Icons.menu_book_outlined),
+                title: const Text('打开作品页'),
+                subtitle: Text(
+                  favorite.displayTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onTap: () => Navigator.of(sheetContext).pop('open'),
+              ),
+              ListTile(
+                leading: Icon(Icons.star_rounded, color: colorScheme.primary),
+                title: const Text('取消收藏'),
+                onTap: () => Navigator.of(sheetContext).pop('remove'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    if (action == 'open') {
+      _openWork(context, favorite);
+      return;
+    }
+    if (action == 'remove') {
+      await _remove(favorite);
+    }
   }
 
   void _openWork(BuildContext context, KakuyomuFavorite favorite) {
@@ -600,6 +646,19 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
     messenger
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text('已清空 $removed 部收藏')));
+  }
+
+  /// 阅读时间用相对说法：追更时更关心「刚读完」还是「很久没碰」
+  String _formatReadAt(DateTime time) {
+    final DateTime local = time.toLocal();
+    final DateTime now = DateTime.now();
+    final DateTime today = DateTime(now.year, now.month, now.day);
+    final DateTime readDay = DateTime(local.year, local.month, local.day);
+    final int days = today.difference(readDay).inDays;
+    if (days <= 0) return '今天';
+    if (days == 1) return '昨天';
+    if (days < 7) return '$days 天前';
+    return _formatDate(local);
   }
 
   String _formatDate(DateTime time) {
