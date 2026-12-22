@@ -392,6 +392,7 @@ class HighlightRangeResolver {
     Color color, {
     List<int>? matchedLengths,
     String? foldedText,
+    FontWeight? fontWeight = FontWeight.w600,
   }) {
     if (text.isEmpty || matcher.isEmpty) return;
     // 折叠串与正文逐码元对齐时直接沿用；对不上就退回归一化折叠
@@ -480,7 +481,7 @@ class HighlightRangeResolver {
         flat[offset + 1],
         color,
         sensitiveWordPriority,
-        fontWeight: FontWeight.w600,
+        fontWeight: fontWeight,
         decoration: TextDecoration.lineThrough,
         decorationColor: color,
       ));

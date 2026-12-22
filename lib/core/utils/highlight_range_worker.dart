@@ -300,6 +300,13 @@ const int _layoutSafeTextLimit = 60000;
 /// 单次计算接受的大纲关键词区间上限，防止高频词把区间数与 span 数放大到失控。
 const int _outlineMaxSegments = 30000;
 
+/// 长正文的大纲关键词区间上限。
+///
+/// 接受区间按起点升序插入，单次插入要后移一段，条数越多插入越贵；
+/// 十万字级章节里高频词能把命中顶到上限，这里再收一档，保证首次解析
+/// 也留在百毫秒级。
+const int _outlineMaxSegmentsLongText = 12000;
+
 final Map<_RulesKey, _CompiledRules> _rulesCache = <_RulesKey, _CompiledRules>{};
 
 /// 上一次取到的规则，以及它的键要素
@@ -696,8 +703,10 @@ HighlightComputeResult computeHighlightRanges(
           matcher.findMatchesIntoFixed(text, _hitScratch);
       _hitScratch = hits;
       // 字重每帧只算一次：命中密集时不必为每条命中重复一遍三元判断
+      // 与对话高亮同一套口径：超过排版安全长度只着色不加粗，
+      // 否则字宽变化让整章行高表失效并逐行重测
       final FontWeight? keywordWeight =
-          request.highlightBold ? FontWeight.bold : null;
+          request.highlightBold && layoutSafe ? FontWeight.bold : null;
       for (int h = 0; h < hitCount * 3; h += 3) {
         final int slot = slots[hits[h + 2]];
         (perItem[slot] ??= <HighlightRange>[]).add(
@@ -768,7 +777,9 @@ HighlightComputeResult computeHighlightRanges(
       );
       _outlineAcceptedEnds = acceptedEnds;
       int acceptedCount = 0;
-      for (int hi = 0; hi < hitCount && acceptedCount < _outlineMaxSegments; hi++) {
+      final int segmentLimit =
+          layoutSafe ? _outlineMaxSegments : _outlineMaxSegmentsLongText;
+      for (int hi = 0; hi < hitCount && acceptedCount < segmentLimit; hi++) {
         final int offset = (hitOrder[hi] % hitCount) * 3;
         final int hitStart = hits[offset];
         final int hitEnd = hits[offset + 1];
@@ -818,6 +829,8 @@ HighlightComputeResult computeHighlightRanges(
         request.sensitiveColor,
         matchedLengths: rules!.sensitiveLengths,
         foldedText: foldedText,
+        // 同上：长正文只改颜色与删除线，不叠字重
+        fontWeight: layoutSafe ? FontWeight.w600 : null,
       );
     }
   }

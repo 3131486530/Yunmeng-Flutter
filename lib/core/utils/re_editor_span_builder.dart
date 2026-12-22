@@ -188,7 +188,33 @@ class ReEditorSpanBuilder {
 
   /// [_sentenceLeadStarts] 是按哪一版正文算出来的；与该版正文不是同一对象时
   /// 说明句首表已过期，下次编辑只能整章重扫
+  /// [_sentenceLeadText] 是按哪一版正文算出来的；与该版正文不是同一对象时
+  /// 说明句首表已过期，下次编辑只能整章重扫
   String? _sentenceLeadText;
+
+  /// 触发段落级增量重算的最小正文字数：短稿整章解析本就快，不必走窗口重算
+  static const int _incrementalTextThreshold = 20000;
+
+  /// 增量重算窗口的码元上限：改动落在超长段落里时窗口会跟着变长，
+  /// 超过这个长度说明段落级重算已不划算，退回整章后台解析
+  static const int _incrementalWindowLimit = 8192;
+
+  /// 上一次编辑的差分（公共前缀、插入长度、公共后缀），由 [_shiftRangesForEdit] 写入
+  int _editPrefix = 0;
+  int _editInsert = 0;
+  int _editSuffix = 0;
+
+  /// 与 worker 侧 [_layoutSafeTextLimit] 同一口径：超过这个长度的正文只改颜色、
+  /// 不改字重，否则字宽与换行变化会让整章行高表失效
+  static const int _layoutSafeTextLimit = 60000;
+
+  /// 主线程同步补算的正文长度上限：十万字级正文整章同步重算会长时间占住主线程，
+  /// 超过这个长度只走后台重试，绝不在主线程补算
+  static const int _syncFallbackTextLimit = 20000;
+
+  /// 长正文后台解析失败后的重试次数上限，避免 isolate 长期不可用时无限重试
+  static const int _asyncParseRetryLimit = 3;
+  int _asyncParseRetry = 0;
 
   /// 高亮范围异步刷新回调
   ///
@@ -250,12 +276,26 @@ class ReEditorSpanBuilder {
   void update({required BuildContext context, required String text}) {
     final String signature = _configSignatureOf();
     if (text == _text && signature == _configSignature) return;
+    final bool configChanged = signature != _configSignature;
     final String previousText = _text;
     _text = text;
     _configSignature = signature;
     // 文本变化后先按编辑增量平移旧范围：编辑点之前原样保留、之后整体偏移、
     // 跨越编辑点的范围按增量收缩，避免插入或删除后颜色整体错位跳变
     _shiftRangesForEdit(previousText, text);
+
+    // 长章节里改一行只影响改动所在段落：就地按段落窗口重算，主线程一次几微秒，
+    // 既不必等后台 isolate 往返，也不会把整章范围整表重建
+    if (!configChanged &&
+        previousText.isNotEmpty &&
+        text.length >= _incrementalTextThreshold &&
+        _applyIncrementalParse(context, text, previousText)) {
+      _asyncParseTimer?.cancel();
+      _asyncParseRequestId++;
+      _pendingRequest = null;
+      _pendingText = null;
+      return;
+    }
 
     final HighlightComputeRequest request = _buildRequest(context, text);
     if (text.length <= _asyncParseThreshold) {
@@ -855,6 +895,8 @@ class ReEditorSpanBuilder {
     _pendingRequest = request;
     _pendingText = text;
     _pendingRequestId = requestId;
+    // 新一轮输入把重试额度还回去，避免偶发失败把长稿的解析能力永久废掉
+    _asyncParseRetry = 0;
     _asyncParseTimer?.cancel();
     // 短稿压到一帧后提交，停手即起算；长章节整章解析更贵，逐键提交会把
     // 后台 isolate 和主线程重绘一起排满，改用更长的防抖等输入节奏落下
@@ -880,9 +922,12 @@ class ReEditorSpanBuilder {
   /// 执行一次后台解析，过期结果直接丢弃；返回后若有挂起请求立即补发
   ///
   /// 后台解析失败（isolate 异常退出、回包协议对不上、超时后 completer 报错）
-  /// 时必须在主线程补算一遍：原先这里不兜底，[HighlightComputeResult] 拿不到就
-  /// 直接跳过 [_applyResult]，编辑器会整章停在上一次的旧范围上——表现就是
-  /// 「阅读模式有对话高亮，编辑器里一点都没有」，且不报错、不进日志。
+  /// 时必须兜底：原先这里不兜底，[HighlightComputeResult] 拿不到就直接跳过
+  /// [_applyResult]，编辑器会整章停在上一次的旧范围上——表现就是「阅读模式有
+  /// 对话高亮，编辑器里一点都没有」，且不报错、不进日志。
+  ///
+  /// 兜底方式按正文长度分档：短稿就地同步补算；长正文改走后台退避重试，
+  /// 十万字级正文在主线程整章重算一次就是数秒，界面会直接无响应。
   Future<void> _runAsyncParse(
     HighlightComputeRequest request,
     int requestId,
@@ -893,11 +938,18 @@ class ReEditorSpanBuilder {
     try {
       result = await HighlightRangeExecutor.instance.compute(request);
     } catch (error) {
-      // 后台失败不改变功能：就地同步解析，慢一点也要把高亮算出来
-      try {
-        result = computeHighlightRanges(request);
-      } catch (_) {
+      // 后台失败不改变功能：短稿就地同步补算，慢一点也要把高亮算出来；
+      // 长正文绝不在主线程整章重算——十万字级一次同步解析就是数秒主线程占用，
+      // 界面会直接卡死（表现为闪退/无响应），改为后台退避重试
+      if (request.text.length <= _syncFallbackTextLimit) {
+        try {
+          result = computeHighlightRanges(request);
+        } catch (_) {
+          result = null;
+        }
+      } else {
         result = null;
+        _scheduleAsyncRetry(request, requestId, text);
       }
     } finally {
       _asyncParseInFlight = false;
@@ -944,6 +996,10 @@ class ReEditorSpanBuilder {
             current.codeUnitAt(currentLength - 1 - suffix)) {
       suffix++;
     }
+    // 增量重算要按改动段定位窗口，差分留一份给 [_applyIncrementalParse]
+    _editPrefix = prefix;
+    _editInsert = currentLength - prefix - suffix;
+    _editSuffix = suffix;
     // 行首偏移表必须跟着文本重建，否则逐行切片会错行；编辑只动光标附近几行，
     // 缓存里的行首表确认是上一版正文生成的就按改动段局部重算——十万字长章节
     // 每敲一个键省掉一次全文扫换行与整表分配
@@ -1132,6 +1188,198 @@ class ReEditorSpanBuilder {
     _lineRangesCache[index] =
         _LineRangesEntry(lineStart, lineLength, _rangesVersion, result);
     return result;
+  }
+
+  /// 按改动段所在段落窗口增量重算高亮范围
+  ///
+  /// 对话配对按段落独立、关键词与敏感词都在段落内命中，因此改一段只需重算这一段：
+  /// 窗口外的旧范围原样保留，改动点之后的范围按长度差平移。这样每敲一个键的主
+  /// 线程开销只与本段长度有关，与全章字数无关——十万字章节输入时不再整章重解析。
+  ///
+  /// 返回 false 表示这次编辑不适合增量（公共前缀未变、窗口过长、有旧范围跨过窗口
+  /// 边界、行首表不可信），调用方退回整章后台解析。
+  bool _applyIncrementalParse(
+    BuildContext context,
+    String text,
+    String previousText,
+  ) {
+    if (!identical(_lineStartsText, text)) return false;
+    final int previousLength = previousText.length;
+    final int prefix = _editPrefix;
+    final int suffix = _editSuffix;
+    final int insertLength = _editInsert;
+    // 整篇都被换掉（粘贴、全选替换）时没有可复用的窗口，交给整章解析
+    if (prefix <= 0 && suffix <= 0) return false;
+    final int oldChangeEnd = previousLength - suffix;
+    if (oldChangeEnd < prefix) return false;
+    final int delta = text.length - previousLength;
+    // 公共前缀未变，改动点之前的段落边界在两侧完全一致，窗口左端取同一处；
+    // 两端各多带一段，覆盖「改动点前后本属同一段」的情形
+    final int windowStart = _paragraphStartBefore(previousText, prefix, 1);
+    final int oldEnd = _paragraphEndAfter(previousText, oldChangeEnd, 1);
+    final int newEnd = _paragraphEndAfter(text, prefix + insertLength, 1);
+    if (newEnd <= windowStart) return false;
+    if (newEnd - windowStart > _incrementalWindowLimit) return false;
+    // 跨过窗口边界的旧范围无法靠段落重算补齐（可能跨段），一律退回整章解析
+    final List<HighlightRange> ranges = _ranges;
+    for (int i = 0; i < ranges.length; i++) {
+      final HighlightRange range = ranges[i];
+      if (range.start < windowStart && range.end > windowStart) return false;
+      if (range.start < oldEnd && range.end > oldEnd) return false;
+    }
+    final String windowText = text.substring(windowStart, newEnd);
+    final HighlightComputeResult windowResult;
+    try {
+      windowResult = computeHighlightRanges(_buildRequest(context, windowText));
+    } catch (_) {
+      return false;
+    }
+    // 窗口正文很短，worker 会按「短稿」判定给出字重；整篇是长正文时必须跟随
+    // 整篇口径把字重去掉，否则这一段加粗而其余不加粗，既不一致又会触发整章重排
+    final bool allowWeight = text.length <= _layoutSafeTextLimit;
+    final List<HighlightRange> replaced = <HighlightRange>[];
+    for (final HighlightRange range in windowResult.ranges) {
+      final int start = range.start + windowStart;
+      final int end = range.end + windowStart;
+      if (start < windowStart || end > newEnd) return false;
+      replaced.add(HighlightRange(
+        start,
+        end,
+        range.color,
+        range.priority,
+        background: range.background,
+        fontWeight: allowWeight ? range.fontWeight : null,
+        decoration: range.decoration,
+        decorationColor: range.decorationColor,
+      ));
+    }
+    final List<HighlightRange> head = <HighlightRange>[];
+    final List<HighlightRange> tail = <HighlightRange>[];
+    for (int i = 0; i < ranges.length; i++) {
+      final HighlightRange range = ranges[i];
+      if (range.end <= windowStart) {
+        head.add(range);
+        continue;
+      }
+      if (range.start < oldEnd) continue;
+      final int start = range.start + delta;
+      final int end = range.end + delta;
+      if (start < newEnd || end > text.length) return false;
+      tail.add(HighlightRange(
+        start,
+        end,
+        range.color,
+        range.priority,
+        background: range.background,
+        fontWeight: range.fontWeight,
+        decoration: range.decoration,
+        decorationColor: range.decorationColor,
+      ));
+    }
+    final List<HighlightRange> total = <HighlightRange>[];
+    total.addAll(head);
+    total.addAll(replaced);
+    total.addAll(tail);
+    int previousStart = -1;
+    for (int i = 0; i < total.length; i++) {
+      final int start = total[i].start;
+      if (start < previousStart) return false;
+      previousStart = start;
+    }
+    final List<({int start, int end, String keyword})> headSegments =
+        <({int start, int end, String keyword})>[];
+    final List<({int start, int end, String keyword})> tailSegments =
+        <({int start, int end, String keyword})>[];
+    for (final ({int start, int end, String keyword}) segment
+        in _outlineSegments) {
+      if (segment.end <= windowStart) {
+        headSegments.add(segment);
+        continue;
+      }
+      if (segment.start < oldEnd) continue;
+      tailSegments.add((
+        start: segment.start + delta,
+        end: segment.end + delta,
+        keyword: segment.keyword,
+      ));
+    }
+    final List<({int start, int end, String keyword})> segments =
+        <({int start, int end, String keyword})>[];
+    segments.addAll(headSegments);
+    final int windowSegments = windowResult.outlineStarts.length;
+    for (int i = 0; i < windowSegments; i++) {
+      segments.add((
+        start: windowResult.outlineStarts[i] + windowStart,
+        end: windowResult.outlineEnds[i] + windowStart,
+        keyword: windowResult.outlineKeywords[i],
+      ));
+    }
+    segments.addAll(tailSegments);
+    for (int i = 1; i < segments.length; i++) {
+      if (segments[i].start < segments[i - 1].start) return false;
+    }
+    _ranges = total;
+    _outlineSegments = segments;
+    _rangesVersion++;
+    _lineRangesCache.removeWhere(
+      (int line, _LineRangesEntry entry) =>
+          entry.lineStart + entry.lineLength >= windowStart &&
+          entry.lineStart <= newEnd,
+    );
+    return true;
+  }
+
+  /// 段落起点：返回 [offset] 所在段落再往前数 [extra] 个段落的起始偏移
+  static int _paragraphStartBefore(String text, int offset, int extra) {
+    int start = offset < 0 ? 0 : (offset > text.length ? text.length : offset);
+    while (start > 0 && text.codeUnitAt(start - 1) != 0x0A) {
+      start--;
+    }
+    for (int i = 0; i < extra; i++) {
+      if (start <= 0) return 0;
+      start--;
+      while (start > 0 && text.codeUnitAt(start - 1) != 0x0A) {
+        start--;
+      }
+    }
+    return start;
+  }
+
+  /// 段落终点：返回 [offset] 所在段落再往后数 [extra] 个段落的结束偏移（不含换行）
+  static int _paragraphEndAfter(String text, int offset, int extra) {
+    int end = offset < 0 ? 0 : (offset > text.length ? text.length : offset);
+    while (end < text.length && text.codeUnitAt(end) != 0x0A) {
+      end++;
+    }
+    for (int i = 0; i < extra; i++) {
+      if (end >= text.length) return text.length;
+      end++;
+      while (end < text.length && text.codeUnitAt(end) != 0x0A) {
+        end++;
+      }
+    }
+    return end;
+  }
+
+  /// 长正文后台解析失败后的退避重试
+  ///
+  /// 只在主线程排一次定时器，真正的解析仍交给后台 isolate；重试次数用尽就停在
+  /// 现有高亮上，宁可少刷新也不把主线程卡死。
+  void _scheduleAsyncRetry(
+    HighlightComputeRequest request,
+    int requestId,
+    String? text,
+  ) {
+    if (_asyncParseRetry >= _asyncParseRetryLimit) return;
+    _asyncParseRetry++;
+    _asyncParseTimer?.cancel();
+    _asyncParseTimer = Timer(Duration(milliseconds: 200 * _asyncParseRetry), () {
+      if (requestId != _asyncParseRequestId) return;
+      _pendingRequest = request;
+      _pendingText = text;
+      _pendingRequestId = requestId;
+      _flushPendingParse();
+    });
   }
 
   /// 生成高亮配置指纹，用于判断是否需要重新解析
