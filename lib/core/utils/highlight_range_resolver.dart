@@ -241,10 +241,10 @@ class HighlightRangeResolver {
         bool implicitStartUsed = false;
         int cursor = paragraphStart;
         while (cursor < paragraphEnd) {
-          final int openIndex = text.indexOf(open, cursor);
-          final bool hasOpen = openIndex != -1 && openIndex < paragraphEnd;
-          final int closeIndex = text.indexOf(close, cursor);
-          final bool hasClose = closeIndex != -1 && closeIndex < paragraphEnd;
+          final int openIndex = indexOfInRange(text, open, cursor, paragraphEnd);
+          final bool hasOpen = openIndex != -1;
+          final int closeIndex = indexOfInRange(text, close, cursor, paragraphEnd);
+          final bool hasClose = closeIndex != -1;
           if (!hasOpen && !hasClose) break;
           // 先出现的那一个优先：右符号先到（如 』」）说明内层已闭合
           if (hasOpen && (!hasClose || openIndex < closeIndex)) {
@@ -298,6 +298,30 @@ class HighlightRangeResolver {
   /// 一致，逐项结果相同。返回结果按起始偏移升序：多个符号对各自成段，追加顺序
   /// 是「按符号对、按闭合位置」，与起点顺序并不一致，而下游按行/按块取范围都
   /// 依赖升序（二分查找与「起点越过就收尾」的早退），这里统一排一次。
+  /// 在 [start] 到 [end) 之间查找 [pattern]，找不到就立即返回 -1。
+  ///
+  /// 段落内不存在该符号时，全文范围查找会一路扫到章节末尾，
+  /// 长章上退化成平方级开销（十余万字单章接近一分钟才出高亮）。
+  static int indexOfInRange(String text, String pattern, int start, int end) {
+    final int textLength = text.length;
+    final int limit = end > textLength ? textLength : end;
+    if (limit <= start) return -1;
+    final int firstUnit = pattern.codeUnitAt(0);
+    if (pattern.length == 1) {
+      for (int i = start; i < limit; i++) {
+        if (text.codeUnitAt(i) == firstUnit) return i;
+      }
+      return -1;
+    }
+    final int lastPossible = limit - pattern.length;
+    for (int i = start; i <= lastPossible; i++) {
+      if (text.codeUnitAt(i) == firstUnit && text.startsWith(pattern, i)) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
   static List<HighlightRange> parseDialogueRanges(
     String text,
     Color color, {

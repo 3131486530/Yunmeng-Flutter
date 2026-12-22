@@ -289,6 +289,17 @@ class _CompiledRules {
 /// 规则缓存最多保留的份数
 const int _rulesCacheLimit = 8;
 
+/// 超过这个码元数的正文，高亮只改颜色、不改字重。
+///
+/// 字重变化会改变每个字的字宽，进而改变换行与行高，
+/// 让整章的行高表全部失效并逐行重新测量。
+/// 十余万字的章节逐行测量会长时间占住主线程，
+/// 绑定大纲关键词这类一次性引入大量范围的场景会直接把界面卡死。
+const int _layoutSafeTextLimit = 60000;
+
+/// 单次计算接受的大纲关键词区间上限，防止高频词把区间数与 span 数放大到失控。
+const int _outlineMaxSegments = 30000;
+
 final Map<_RulesKey, _CompiledRules> _rulesCache = <_RulesKey, _CompiledRules>{};
 
 /// 上一次取到的规则，以及它的键要素
@@ -639,6 +650,7 @@ HighlightComputeResult computeHighlightRanges(
 
   // 规则缓存键要按配置指纹拼一遍字符串（含大纲配色），一次解析里三处都要用同
   // 一份规则，键只值得拼一次；开关全关时连缓存都不必查
+  final bool layoutSafe = text.length <= _layoutSafeTextLimit;
   final bool needsRules =
       request.customEnabled || request.ctrlPressed || request.sensitiveEnabled;
   final _CompiledRules? rules = needsRules ? _compiledRulesOf(request) : null;
@@ -649,7 +661,7 @@ HighlightComputeResult computeHighlightRanges(
       ranges,
       text,
       request.dialogueColor,
-      fontWeight: request.highlightBold ? FontWeight.bold : null,
+      fontWeight: request.highlightBold && layoutSafe ? FontWeight.bold : null,
     );
   }
 
@@ -756,7 +768,7 @@ HighlightComputeResult computeHighlightRanges(
       );
       _outlineAcceptedEnds = acceptedEnds;
       int acceptedCount = 0;
-      for (int hi = 0; hi < hitCount; hi++) {
+      for (int hi = 0; hi < hitCount && acceptedCount < _outlineMaxSegments; hi++) {
         final int offset = (hitOrder[hi] % hitCount) * 3;
         final int hitStart = hits[offset];
         final int hitEnd = hits[offset + 1];
@@ -789,7 +801,7 @@ HighlightComputeResult computeHighlightRanges(
             hitEnd,
             colors[hits[offset + 2]],
             HighlightRangeResolver.outlineKeywordPriority,
-            fontWeight: FontWeight.w500,
+            fontWeight: layoutSafe ? FontWeight.w500 : null,
           ),
         );
       }
