@@ -1228,32 +1228,35 @@ class NovelEditorState extends ConsumerState<NovelEditor> with WidgetsBindingObs
   }
 
   /// 重建行首偏移表，语义与 [CodeLineSelectionUtils.linePositionOf] 的逆运算一致
+  ///
+  /// 逐键输入时这趟循环每敲一个字都要跑遍全章，原先「行首表 + 段落标志」分
+  /// 两趟遍历等于把最热路径翻倍；末段正文改为从尾部倒查，末段非空时首轮即
+  /// 返回。段落判定全部走码元比较，不再为每行分配 `trim()` 子串或跑正则。
   void _refreshLineStarts(CodeLines lines) {
     final int count = lines.length;
     final List<int> starts = List<int>.filled(count, 0);
     int cursor = 0;
+    bool hasBoundary = false;
     for (int i = 0; i < count; i++) {
+      final String text = lines[i].text;
       starts[i] = cursor;
-      cursor += lines[i].text.length + 1;
+      cursor += text.length + 1;
+      if (!hasBoundary && _isParagraphBoundary(text)) hasBoundary = true;
     }
     _lineStarts = starts;
     _textLength = count == 0 ? 0 : cursor - 1;
-    _scanParagraphBoundaries(lines);
+    _focusHasParagraphBoundary = hasBoundary;
+    _focusLastContentLine = _lastNonBlankLine(lines);
   }
 
-  /// 扫描整章段落标志，结果供专注模式按段落扩展时复用
+  /// 末行正文所在行号，供专注模式按段落扩展时复用
   ///
-  /// 与行首偏移表同批重建：两者都依赖行结构，分开遍历会多走一遍全文。
-  void _scanParagraphBoundaries(CodeLines lines) {
-    bool hasBoundary = false;
-    int lastContent = 0;
-    for (int i = 0; i < lines.length; i++) {
-      final String text = lines[i].text;
-      if (!hasBoundary && _isParagraphBoundary(text)) hasBoundary = true;
-      if (text.trim().isNotEmpty) lastContent = i;
+  /// 从尾部倒查：末段有正文时第一轮就返回，只有整章尾部都是空行才多走几行。
+  int _lastNonBlankLine(CodeLines lines) {
+    for (int i = lines.length - 1; i >= 0; i--) {
+      if (!_isBlankText(lines[i].text)) return i;
     }
-    _focusHasParagraphBoundary = hasBoundary;
-    _focusLastContentLine = lines.isEmpty ? 0 : lastContent;
+    return 0;
   }
 
   /// 同步专注模式需要保持正常显示的行集合
@@ -1289,9 +1292,9 @@ class NovelEditorState extends ConsumerState<NovelEditor> with WidgetsBindingObs
     // 行首缩进视为新段起点，覆盖「段间不空行、靠首行缩进分段」的写法
     // 光标停在段间空行时锚定到相邻正文段，否则整篇会被一起淡化
     int anchor = index;
-    if (codeLines[anchor].text.trim().isEmpty) {
+    if (_isBlankText(codeLines[anchor].text)) {
       while (anchor + 1 < codeLines.length &&
-          codeLines[anchor + 1].text.trim().isEmpty) {
+          _isBlankText(codeLines[anchor + 1].text)) {
         anchor++;
       }
       if (anchor + 1 < codeLines.length) {
@@ -1330,11 +1333,35 @@ class NovelEditorState extends ConsumerState<NovelEditor> with WidgetsBindingObs
   }
 
   /// 段落模式下识别段首：空行，或以缩进（全角空格 / 半角空格）开头的行
-  bool _isParagraphBoundary(String text) =>
-      text.trim().isEmpty || _paragraphIndentPattern.hasMatch(text);
+  ///
+  /// 与 `text.trim().isEmpty || RegExp(r'^[\u3000 ]+').hasMatch(text)` 等价，
+  /// 但首字符判定只比较一个码元、空行判定只扫码元，不给每行分配子串也跑正则。
+  bool _isParagraphBoundary(String text) {
+    if (text.isEmpty) return true;
+    final int first = text.codeUnitAt(0);
+    if (first == 0x3000 || first == 0x20) return true;
+    return _isBlankText(text);
+  }
 
-  /// 段首缩进模式：连续的全角空格或半角空格
-  static final RegExp _paragraphIndentPattern = RegExp(r'^[\u3000 ]+');
+  /// 是否为空行（全空白字符）
+  ///
+  /// 空白集合与 [String.trim] 一致，但不分配裁剪后的子串：逐键输入时这里每帧
+  /// 要跑遍全章所有行，分配开销会直接叠进按键延迟。
+  bool _isBlankText(String text) {
+    for (int i = 0; i < text.length; i++) {
+      final int unit = text.codeUnitAt(i);
+      if (unit >= 0x09 && unit <= 0x0D) continue;
+      if (unit == 0x20 || unit == 0x85 || unit == 0xA0 || unit == 0x1680) {
+        continue;
+      }
+      if (unit >= 0x2000 && unit <= 0x200A) continue;
+      if (unit == 0x2028 || unit == 0x2029) continue;
+      if (unit == 0x202F || unit == 0x205F || unit == 0x3000) continue;
+      if (unit == 0xFEFF) continue;
+      return false;
+    }
+    return true;
+  }
 
   /// 用行首偏移表把「行号 + 行内偏移」换算为全文偏移量
   ///

@@ -206,6 +206,17 @@ class ReEditorSpanBuilder {
   /// 连续输入时只保留最后一次请求，避免每敲一个字都排一次跨 isolate 计算。
   static const Duration _asyncParseThrottle = Duration(milliseconds: 16);
 
+  /// 长正文的后台解析防抖间隔
+  ///
+  /// 整章解析耗时随字数线性增长，逐键提交会让结果几乎连成一串，每份结果又
+  /// 触发一次整屏重绘；真实输入节奏通常有 100ms 以上间隙，拉到 64ms 仍能在
+  /// 停手后立即着色，却把长章节的解析与重绘次数压掉一多半。
+  static const Duration _asyncParseThrottleLongText =
+      Duration(milliseconds: 64);
+
+  /// 启用长正文防抖的字数阈值
+  static const int _asyncParseLongTextThreshold = 20000;
+
   Timer? _asyncParseTimer;
 
   /// 最近一次解析请求号：后台结果回来时据此丢弃过期结果
@@ -260,7 +271,7 @@ class ReEditorSpanBuilder {
       }
       return;
     }
-    _scheduleAsyncParse(context, text);
+    _scheduleAsyncParse(request, text);
   }
 
 
@@ -825,10 +836,11 @@ class ReEditorSpanBuilder {
   }
 
   /// 长正文转后台解析：帧对齐提交，在飞时只保留最新一次请求
-  void _scheduleAsyncParse(BuildContext context, String text) {
+  ///
+  /// 请求体由 [update] 构建后传入：颜色、开关与词表已在主 isolate 取好，
+  /// 定时器回调里不再触碰 context，同一个正文也不必重复构建两次请求。
+  void _scheduleAsyncParse(HighlightComputeRequest request, String text) {
     final int requestId = ++_asyncParseRequestId;
-    // 颜色、开关与词表都在主 isolate 取好，定时器回调里不再触碰 context
-    final HighlightComputeRequest request = _buildRequest(context, text);
     // 旧范围已按编辑增量平移，这里只做长度兜底，避免着色串到行尾之外
     final List<HighlightRange> clipped = _clipRanges(_ranges, text.length);
     if (!identical(clipped, _ranges)) {
@@ -844,8 +856,14 @@ class ReEditorSpanBuilder {
     _pendingText = text;
     _pendingRequestId = requestId;
     _asyncParseTimer?.cancel();
-    // 不再固定等 90ms：压到一帧后提交，停手即起算；连续输入由在飞合并吸收
-    _asyncParseTimer = Timer(_asyncParseThrottle, _flushPendingParse);
+    // 短稿压到一帧后提交，停手即起算；长章节整章解析更贵，逐键提交会把
+    // 后台 isolate 和主线程重绘一起排满，改用更长的防抖等输入节奏落下
+    _asyncParseTimer = Timer(
+      text.length >= _asyncParseLongTextThreshold
+          ? _asyncParseThrottleLongText
+          : _asyncParseThrottle,
+      _flushPendingParse,
+    );
   }
 
   /// 提交挂起的解析请求；已有请求在飞时不动，等它返回后自动补发最新一次

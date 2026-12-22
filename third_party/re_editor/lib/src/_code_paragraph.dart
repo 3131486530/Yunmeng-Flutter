@@ -674,7 +674,7 @@ class _CodeParagraphProvider {
         ? _buildFirstLineIndent(effectiveSpan, effectiveText, trucated, maxWidth)
         : _build(effectiveSpan, effectiveText, trucated);
     if (_cachedParagraphs.length >= _maxCachedParagraphs) {
-      _cachedParagraphs.clear();
+      _evictOldestParagraphs();
     }
     _cachedParagraphs[cacheKey] = _CachedParagraph(
       text: plainText,
@@ -776,8 +776,16 @@ class _CodeParagraphProvider {
     return truncateSpan(span);
   }
 
-  /// 缓存上限：章节持续输入时缓存会不断累积，超限整体清空以控制内存
-  static const int _maxCachedParagraphs = 1024;
+  /// 缓存上限：章节持续输入时缓存会不断累积，超限按批次淘汰以控制内存
+  ///
+  /// 上限须明显高于常见章节行数：一次全章行高重建会连续构建所有行的段落，
+  /// 若上限低于章节行数，重建途中就会反复触发淘汰，缓存退化成「建完即丢」，
+  /// 每敲一个字都要把整章重新排版一遍。
+  static const int _maxCachedParagraphs = 2048;
+
+  /// 超限后保留的条数：按插入顺序淘汰最旧的一半，最近构建的可见行与当前
+  /// 编辑段始终留在缓存中
+  static const int _cachedParagraphKeep = 1024;
 
   /// 行内样式指纹：行文本相同但高亮位置或样式不同必须视为不同段落，
   /// 否则改字或重新着色后会复用旧段落，颜色停在旧位置。
@@ -799,6 +807,24 @@ class _CodeParagraphProvider {
 
   void clearCache() {
     _cachedParagraphs.clear();
+  }
+
+  /// 按插入顺序淘汰最旧的一批段落缓存
+  ///
+  /// Dart 的 Map 迭代顺序即插入顺序，无需额外维护链表；整表清空会让紧随其后
+  /// 的全章行高重建全部重新排版，分批淘汰则保留最近构建的段落继续命中。
+  void _evictOldestParagraphs() {
+    final int staleCount = _cachedParagraphs.length - _cachedParagraphKeep;
+    if (staleCount <= 0) return;
+    final List<int> stale = List<int>.filled(staleCount, 0);
+    int filled = 0;
+    for (final int key in _cachedParagraphs.keys) {
+      if (filled >= staleCount) break;
+      stale[filled++] = key;
+    }
+    for (int i = 0; i < filled; i++) {
+      _cachedParagraphs.remove(stale[i]);
+    }
   }
 
   _ParagraphImpl _build(

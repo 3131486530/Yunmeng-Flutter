@@ -1232,7 +1232,10 @@ class _CodeFieldRender extends RenderBox implements MouseTrackerAnnotation {
   }
 
   void forceRepaint() {
-    _highlighter.clearCache();
+    // 段落缓存以「行文本 + 行内样式指纹」为键，着色变化会自然换键重建、未变
+    // 化的行继续命中，整表清空反而有害：下一次正文变化后 [_ensureLineTops]
+    // 要为全章每一行取行高，缓存一清就退化成把上千行重新排版一遍——长章节
+    // 逐键输入时的主要卡顿正来自这条链路，故此处不再清缓存。
     _displayParagraphs.clear();
     if (_intrinsic) {
       // 行高前缀和只依赖文本与排版参数，此处仅需按最新样式重建可见段落
