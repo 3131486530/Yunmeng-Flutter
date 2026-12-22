@@ -36,6 +36,8 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
     // 从别处直接打开这一页时也要能把本地收藏读出来，读完由监听刷新
     final KakuyomuFavorites favorites = KakuyomuFavorites.instance;
     favorites.addListener(_handleFavoritesChanged);
+    // 「最近阅读」排序用页面已经读到的进度表，服务层不碰进度存储
+    favorites.setReadAtResolver(_readAtOf);
     favorites.ensureLoaded().then((_) {
       if (mounted) _loadProgress();
     });
@@ -44,9 +46,14 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
   @override
   void dispose() {
     KakuyomuFavorites.instance.removeListener(_handleFavoritesChanged);
+    // 页面走了就把闭包摘掉，别让单例拿着已卸载的 State
+    KakuyomuFavorites.instance.setReadAtResolver(null);
     _searchController.dispose();
     super.dispose();
   }
+
+  /// 某部收藏上次读到的时间，没读过返回 null
+  DateTime? _readAtOf(String workId) => _progress[workId]?.readAt;
 
   void _handleFavoritesChanged() {
     if (!mounted) return;
@@ -549,8 +556,19 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
       return;
     }
     if (!value.startsWith('sort:')) return;
-    await KakuyomuFavorites.instance
-        .setSortMode(kakuyomuFavoritesSortFromName(value.substring(5)));
+    final KakuyomuFavorites favorites = KakuyomuFavorites.instance;
+    await favorites.setSortMode(kakuyomuFavoritesSortFromName(value.substring(5)));
+    // 「最近阅读」在没有阅读记录时退回收藏时间，说一句免得以为没生效
+    if (!mounted) return;
+    if (favorites.sortMode == KakuyomuFavoritesSort.readDesc &&
+        _progress.isEmpty) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          content: Text('还没有阅读记录，先按收藏时间排列'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+    }
   }
 
   /// 清空是不可撤销的批量操作，先问一次再动

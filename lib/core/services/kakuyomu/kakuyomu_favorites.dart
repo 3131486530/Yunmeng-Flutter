@@ -16,7 +16,14 @@ enum KakuyomuFavoritesSort {
   updatedDesc,
 
   /// 按标题排序（有译文用译文）
-  titleAsc;
+  titleAsc,
+
+  /// 最近读过的排前面（没读过的按收藏时间排在后面）
+  ///
+  /// 收藏数据里没有阅读时间，这个顺序用的时间由收藏页把阅读进度注进来
+  /// （见 [KakuyomuFavorites.setReadAtResolver]）：服务层只负责排，
+  /// 不直接依赖进度存储。
+  readDesc;
 
   /// 菜单上显示的名字
   String get label {
@@ -27,9 +34,14 @@ enum KakuyomuFavoritesSort {
         return '最近更新';
       case KakuyomuFavoritesSort.titleAsc:
         return '按标题';
+      case KakuyomuFavoritesSort.readDesc:
+        return '最近阅读';
     }
   }
 }
+
+/// 「最近阅读」排序用的阅读时间来源，由收藏页注入
+typedef KakuyomuFavoriteReadAtResolver = DateTime? Function(String workId);
 
 /// 把存盘里的字符串还原成排列方式，认不出来就用默认顺序
 KakuyomuFavoritesSort kakuyomuFavoritesSortFromName(String? raw) {
@@ -152,6 +164,30 @@ class KakuyomuFavorites extends ChangeNotifier {
   /// 当前的排列方式
   KakuyomuFavoritesSort get sortMode => _sort;
 
+  /// 「最近阅读」排序时的时间来源
+  ///
+  /// 收藏夹只管书单，读到哪一话由阅读页写盘、由收藏页读出来交过来；
+  /// 没有注入时这个排序退回按收藏时间排。
+  KakuyomuFavoriteReadAtResolver? _readAtResolver;
+
+  /// 注入（或置空）阅读时间来源：换页面时旧闭包要跟着清掉
+  void setReadAtResolver(KakuyomuFavoriteReadAtResolver? resolver) {
+    _readAtResolver = resolver;
+    // 顺序依赖这份数据，换了来源要让监听者重排一次
+    if (_sort == KakuyomuFavoritesSort.readDesc) notifyListeners();
+  }
+
+  DateTime? _readAt(String workId) {
+    final KakuyomuFavoriteReadAtResolver? resolver = _readAtResolver;
+    if (resolver == null) return null;
+    try {
+      return resolver(workId);
+    } catch (_) {
+      // 单条进度读不出来不该让整页排序失败，当作没读过
+      return null;
+    }
+  }
+
   /// 已收藏的作品，按当前排列方式排好
   ///
   /// 底层 _items 始终按收藏时间倒序维护，这里只复制一份再按需排序，
@@ -180,6 +216,19 @@ class KakuyomuFavorites extends ChangeNotifier {
               .toLowerCase()
               .compareTo(b.displayTitle.toLowerCase());
           return byTitle != 0 ? byTitle : b.savedAt.compareTo(a.savedAt);
+        },
+      KakuyomuFavoritesSort.readDesc =>
+        (KakuyomuFavorite a, KakuyomuFavorite b) {
+          final DateTime? left = _readAt(a.workId);
+          final DateTime? right = _readAt(b.workId);
+          // 没读过的排到后面，读的时间一样再按收藏时间分先后
+          if (left == null && right == null) {
+            return b.savedAt.compareTo(a.savedAt);
+          }
+          if (left == null) return 1;
+          if (right == null) return -1;
+          final int byRead = right.compareTo(left);
+          return byRead != 0 ? byRead : b.savedAt.compareTo(a.savedAt);
         },
     };
     copy.sort(comparator);
