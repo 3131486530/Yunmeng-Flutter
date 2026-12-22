@@ -27,6 +27,8 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
   final Map<String, KakuyomuProgress> _progress = <String, KakuyomuProgress>{};
 
   String _query = '';
+  /// 只看站点上更新过、本地还没读的作品
+  bool _onlyUpdated = false;
 
   @override
   void initState() {
@@ -48,6 +50,10 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
 
   void _handleFavoritesChanged() {
     if (!mounted) return;
+    // 收藏清空后筛选开关要跟着关掉，否则下次再收藏会被「只看有更新」挡住
+    if (_onlyUpdated && KakuyomuFavorites.instance.count == 0) {
+      _onlyUpdated = false;
+    }
     setState(() {});
     // 收藏增删后进度表要跟着补一遍：撤销收藏回来的书也该显示读到哪
     _loadProgress();
@@ -125,6 +131,11 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
                       child: Text(sort.label),
                     ),
                   const PopupMenuDivider(),
+                  CheckedPopupMenuItem<String>(
+                    value: 'filter:updated',
+                    checked: _onlyUpdated,
+                    child: const Text('只看有更新'),
+                  ),
                   const PopupMenuItem<String>(
                     value: 'clear',
                     child: Text('清空收藏'),
@@ -151,6 +162,7 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
           return Column(
             children: <Widget>[
               _buildSearchField(context),
+              _buildSummary(context),
               Expanded(
                 child: visible.isEmpty
                     ? _buildNoResult(context)
@@ -213,12 +225,68 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
 
   /// 原文标题、译文标题、作者名与作品 ID 都能命中
   bool _matches(KakuyomuFavorite favorite) {
-    if (_effectiveQuery.isEmpty) return true;
-    final String query = _effectiveQuery.toLowerCase();
-    return favorite.title.toLowerCase().contains(query) ||
-        favorite.translatedTitle.toLowerCase().contains(query) ||
-        favorite.authorName.toLowerCase().contains(query) ||
-        favorite.workId.contains(query);
+    if (_effectiveQuery.isNotEmpty) {
+      final String query = _effectiveQuery.toLowerCase();
+      final bool hit = favorite.title.toLowerCase().contains(query) ||
+          favorite.translatedTitle.toLowerCase().contains(query) ||
+          favorite.authorName.toLowerCase().contains(query) ||
+          favorite.workId.contains(query);
+      if (!hit) return false;
+    }
+    if (_onlyUpdated && !_hasUpdate(favorite)) return false;
+    return true;
+  }
+
+  /// 站点上更新过、本地还没读到的作品
+  ///
+  /// 更新时间晚于最近一次阅读时间就算有更新；收藏后一次都没读过时，
+  /// 把收藏时间当作上次阅读时间，避免刚收藏的书一上来就标成有更新。
+  bool _hasUpdate(KakuyomuFavorite favorite) {
+    final DateTime? updated = favorite.updatedAt;
+    if (updated == null) return false;
+    final KakuyomuProgress? progress = _progress[favorite.workId];
+    final DateTime baseline = progress?.readAt ?? favorite.savedAt;
+    return updated.isAfter(baseline);
+  }
+
+  /// 顶部统计：共几部收藏、其中几部在站点上更新过
+  Widget _buildSummary(BuildContext context) {
+    final List<KakuyomuFavorite> items = KakuyomuFavorites.instance.items;
+    if (items.isEmpty) return const SizedBox.shrink();
+    final int updates = items.where(_hasUpdate).length;
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+      child: Row(
+        children: <Widget>[
+          Text(
+            '共 ${items.length} 部',
+            style: context.bodySmall?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+          if (updates > 0) ...<Widget>[
+            const SizedBox(width: 8),
+            Text(
+              '$updates 部有更新',
+              style: context.bodySmall?.copyWith(
+                color: colorScheme.error,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+          if (_onlyUpdated) ...<Widget>[
+            const SizedBox(width: 8),
+            Text(
+              '· 只看有更新',
+              style: context.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   Widget _buildEmpty(BuildContext context) {
@@ -282,12 +350,14 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
 
   Widget _buildItem(BuildContext context, KakuyomuFavorite favorite) {
     final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    final KakuyomuProgress? progress = _progress[favorite.workId];
+    final bool hasUpdate = _hasUpdate(favorite);
     final String subtitle = <String>[
       if (favorite.authorName.trim().isNotEmpty) favorite.authorName.trim(),
       if (favorite.updatedAt != null) '更新于 ${_formatDate(favorite.updatedAt!)}',
+      if (hasUpdate) '有更新',
       '收藏于 ${_formatDate(favorite.savedAt)}',
     ].join(' · ');
-    final KakuyomuProgress? progress = _progress[favorite.workId];
     return Dismissible(
       key: ValueKey<String>('kakuyomu-favorite-${favorite.workId}'),
       direction: DismissDirection.endToStart,
@@ -357,6 +427,16 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
                     ],
                   ),
                 ),
+                if (hasUpdate)
+                  Container(
+                    width: 8,
+                    height: 8,
+                    margin: const EdgeInsets.only(right: 4),
+                    decoration: BoxDecoration(
+                      color: colorScheme.error,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
                 IconButton(
                   tooltip: '取消收藏',
                   icon: Icon(Icons.star_rounded, color: colorScheme.primary),
@@ -407,6 +487,10 @@ class _KakuyomuFavoritesPageState extends State<KakuyomuFavoritesPage> {
   }
 
   Future<void> _handleMenu(String value) async {
+    if (value == 'filter:updated') {
+      setState(() => _onlyUpdated = !_onlyUpdated);
+      return;
+    }
     if (value == 'clear') {
       await _confirmClear();
       return;
