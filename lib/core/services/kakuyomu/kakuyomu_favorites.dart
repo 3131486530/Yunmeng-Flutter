@@ -3,6 +3,43 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// 收藏列表的排列方式
+///
+/// 收藏多了以后「最近收藏」不再是唯一有用的顺序：追更的人想先看站点上
+/// 刚更新的，找老书的人想按标题找。三种顺序都只排展示列表，
+/// 底层条目始终按收藏时间存放，换顺序不会改写任何一条的收藏时间。
+enum KakuyomuFavoritesSort {
+  /// 最近收藏的排前面
+  savedDesc,
+
+  /// 站点上最近更新的排前面（没有更新时间的排后面）
+  updatedDesc,
+
+  /// 按标题排序（有译文用译文）
+  titleAsc;
+
+  /// 菜单上显示的名字
+  String get label {
+    switch (this) {
+      case KakuyomuFavoritesSort.savedDesc:
+        return '最近收藏';
+      case KakuyomuFavoritesSort.updatedDesc:
+        return '最近更新';
+      case KakuyomuFavoritesSort.titleAsc:
+        return '按标题';
+    }
+  }
+}
+
+/// 把存盘里的字符串还原成排列方式，认不出来就用默认顺序
+KakuyomuFavoritesSort kakuyomuFavoritesSortFromName(String? raw) {
+  if (raw == null || raw.isEmpty) return KakuyomuFavoritesSort.savedDesc;
+  for (final KakuyomuFavoritesSort sort in KakuyomuFavoritesSort.values) {
+    if (sort.name == raw) return sort;
+  }
+  return KakuyomuFavoritesSort.savedDesc;
+}
+
 /// 收藏的一部作品
 ///
 /// 只存列表页与详情页已经拿到的展示字段：收藏夹本身不联网，
@@ -99,7 +136,12 @@ class KakuyomuFavorites extends ChangeNotifier {
 
   static const String _key = 'kakuyomu.favorites';
 
+  /// 排列方式的偏好键，和收藏条数分开存：清空收藏不该把顺序也忘掉
+  static const String _sortKey = 'kakuyomu.favorites.sort';
+
   final List<KakuyomuFavorite> _items = <KakuyomuFavorite>[];
+
+  KakuyomuFavoritesSort _sort = KakuyomuFavoritesSort.savedDesc;
 
   bool _loaded = false;
   Future<void>? _loading;
@@ -107,8 +149,42 @@ class KakuyomuFavorites extends ChangeNotifier {
   /// 是否已经从本地读过一次
   bool get isLoaded => _loaded;
 
-  /// 已收藏的作品，最近收藏的排在前面
-  List<KakuyomuFavorite> get items => List<KakuyomuFavorite>.unmodifiable(_items);
+  /// 当前的排列方式
+  KakuyomuFavoritesSort get sortMode => _sort;
+
+  /// 已收藏的作品，按当前排列方式排好
+  ///
+  /// 底层 _items 始终按收藏时间倒序维护，这里只复制一份再按需排序，
+  /// 所以换排列方式不需要重写磁盘上的数据。
+  List<KakuyomuFavorite> get items {
+    final List<KakuyomuFavorite> copy = List<KakuyomuFavorite>.of(_items);
+    final Comparator<KakuyomuFavorite> comparator = switch (_sort) {
+      KakuyomuFavoritesSort.savedDesc =>
+        (KakuyomuFavorite a, KakuyomuFavorite b) => b.savedAt.compareTo(a.savedAt),
+      KakuyomuFavoritesSort.updatedDesc =>
+        (KakuyomuFavorite a, KakuyomuFavorite b) {
+          final DateTime? left = a.updatedAt;
+          final DateTime? right = b.updatedAt;
+          // 没有更新时间的排到后面，同一天再按收藏时间分先后
+          if (left == null && right == null) {
+            return b.savedAt.compareTo(a.savedAt);
+          }
+          if (left == null) return 1;
+          if (right == null) return -1;
+          final int byUpdated = right.compareTo(left);
+          return byUpdated != 0 ? byUpdated : b.savedAt.compareTo(a.savedAt);
+        },
+      KakuyomuFavoritesSort.titleAsc =>
+        (KakuyomuFavorite a, KakuyomuFavorite b) {
+          final int byTitle = a.displayTitle
+              .toLowerCase()
+              .compareTo(b.displayTitle.toLowerCase());
+          return byTitle != 0 ? byTitle : b.savedAt.compareTo(a.savedAt);
+        },
+    };
+    copy.sort(comparator);
+    return List<KakuyomuFavorite>.unmodifiable(copy);
+  }
 
   /// 收藏数量
   int get count => _items.length;
@@ -126,6 +202,7 @@ class KakuyomuFavorites extends ChangeNotifier {
   Future<void> _load() async {
     try {
       final SharedPreferences prefs = await SharedPreferences.getInstance();
+      _sort = kakuyomuFavoritesSortFromName(prefs.getString(_sortKey));
       final String? raw = prefs.getString(_key);
       final List<KakuyomuFavorite> loaded = <KakuyomuFavorite>[];
       if (raw != null && raw.isNotEmpty) {
@@ -153,6 +230,19 @@ class KakuyomuFavorites extends ChangeNotifier {
     }
   }
 
+  /// 换一种排列方式：先刷新界面，再异步写回偏好
+  Future<void> setSortMode(KakuyomuFavoritesSort sort) async {
+    if (_sort == sort) return;
+    _sort = sort;
+    notifyListeners();
+    try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_sortKey, sort.name);
+    } catch (_) {
+      // 写盘失败只影响下次进入时的默认顺序，当前列表照样排好
+    }
+  }
+
   /// 这部作品是否已收藏
   bool contains(String workId) {
     if (workId.isEmpty) return false;
@@ -160,6 +250,16 @@ class KakuyomuFavorites extends ChangeNotifier {
       if (favorite.workId == workId) return true;
     }
     return false;
+  }
+
+  /// 取收藏快照，没收藏过返回 null
+  ///
+  /// 取消收藏后想再撤销时要拿回原来的收藏时间，不能把操作时间存成收藏时间。
+  KakuyomuFavorite? find(String workId) {
+    for (final KakuyomuFavorite favorite in _items) {
+      if (favorite.workId == workId) return favorite;
+    }
+    return null;
   }
 
   /// 收藏 / 取消收藏，返回 true 表示操作后处于「已收藏」
@@ -190,6 +290,27 @@ class KakuyomuFavorites extends ChangeNotifier {
     await _persist();
   }
 
+  /// 撤销删除：把快照按原收藏时间放回去
+  ///
+  /// 滑动删掉一本书再点撤销时，顺序不该跳到最前面，
+  /// 所以这里不经过 add 的「插到第 0 位」，统一按收藏时间重新落位。
+  Future<void> restore(KakuyomuFavorite favorite) async {
+    await ensureLoaded();
+    if (favorite.workId.isEmpty) return;
+    final int index = _items.indexWhere(
+        (KakuyomuFavorite item) => item.workId == favorite.workId);
+    if (index >= 0) {
+      // 已经在收藏里就只补展示字段，避免出现两条同样的作品
+      _items[index] = _items[index].merge(favorite);
+    } else {
+      _items.add(favorite);
+    }
+    _items.sort((KakuyomuFavorite a, KakuyomuFavorite b) =>
+        b.savedAt.compareTo(a.savedAt));
+    notifyListeners();
+    await _persist();
+  }
+
   /// 取消收藏
   Future<void> remove(String workId) async {
     await ensureLoaded();
@@ -198,6 +319,19 @@ class KakuyomuFavorites extends ChangeNotifier {
     if (_items.length == before) return;
     notifyListeners();
     await _persist();
+  }
+
+  /// 清空收藏夹，返回删掉的条数
+  ///
+  /// 排序偏好不清：下次再收藏时用户多半还想按原来的顺序看。
+  Future<int> clear() async {
+    await ensureLoaded();
+    final int removed = _items.length;
+    if (removed == 0) return 0;
+    _items.clear();
+    notifyListeners();
+    await _persist();
+    return removed;
   }
 
   Future<void> _persist() async {

@@ -196,16 +196,32 @@ class _KakuyomuWorkPageState extends State<KakuyomuWorkPage> {
       updatedAt: detail?.updatedAt,
       savedAt: DateTime.now(),
     );
-    final bool favorited = await KakuyomuFavorites.instance.toggle(favorite);
+    final KakuyomuFavorites favorites = KakuyomuFavorites.instance;
+    // 取消收藏后要能撤销：取回原快照，撤销时收藏时间还是当初那一次
+    final KakuyomuFavorite? existing = favorites.find(workId);
+    final bool favorited = await favorites.toggle(favorite);
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(favorited ? '已收藏，可在「我的收藏」里找到' : '已取消收藏'),
-          duration: const Duration(seconds: 2),
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentSnackBar();
+    if (favorited) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('已收藏，可在「我的收藏」里找到'),
+          duration: Duration(seconds: 2),
         ),
       );
+      return;
+    }
+    messenger.showSnackBar(
+      SnackBar(
+        content: const Text('已取消收藏'),
+        duration: const Duration(seconds: 4),
+        action: SnackBarAction(
+          label: '撤销',
+          onPressed: () => favorites.restore(existing ?? favorite),
+        ),
+      ),
+    );
   }
 
   Future<void> _load() async {
